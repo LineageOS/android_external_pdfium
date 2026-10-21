@@ -9,6 +9,10 @@ source_set("edit") {
   sources = [
     "cpdf_creator.cpp",
     "cpdf_creator.h",
+    "cpdf_font_util.cpp",
+    "cpdf_font_util.h",
+    "cpdf_fontsubsetter.cpp",
+    "cpdf_fontsubsetter.h",
     "cpdf_npagetooneexporter.cpp",
     "cpdf_npagetooneexporter.h",
     "cpdf_pagecontentgenerator.cpp",
@@ -33,6 +37,7 @@ source_set("edit") {
     "../font",
     "../page",
     "../parser",
+    "//third_party/harfbuzz",
   ]
   visibility = [ "../../../*" ]
 }
@@ -46,15 +51,20 @@ source_set("contentstream_write_utils") {
     "../../../:pdfium_strict_config",
     "../../../:pdfium_noshorten_config",
   ]
-  deps = [ "../../fxcrt" ]
+  deps = [
+    "../../fxcrt",
+    "//third_party/dragonbox",
+  ]
 }
 
 pdfium_unittest_source_set("unittests") {
   sources = [
+    "cpdf_contentstream_write_utils_unittest.cpp",
     "cpdf_npagetooneexporter_unittest.cpp",
     "cpdf_pagecontentgenerator_unittest.cpp",
   ]
   deps = [
+    ":contentstream_write_utils",
     ":edit",
     "../../fxge",
     "../font",
@@ -72,6 +82,15 @@ pdfium_unittest_source_set("unittests") {
 }
 
 pdfium_embeddertest_source_set("embeddertests") {
-  sources = [ "cpdf_creator_embeddertest.cpp" ]
+  sources = [
+    "cpdf_creator_embeddertest.cpp",
+    "cpdf_fontsubsetter_embeddertest.cpp",
+  ]
+  deps = [
+    ":edit",
+    "../../fxge",
+    "../font",
+    "../parser",
+  ]
   pdfium_root_dir = "../../../"
 }

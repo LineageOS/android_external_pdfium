@@ -7,6 +7,7 @@
 #include "core/fpdfapi/font/cpdf_truetypefont.h"
 
 #include <algorithm>
+#include <numeric>
 #include <utility>
 
 #include "core/fpdfapi/parser/cpdf_dictionary.h"
@@ -37,17 +38,9 @@ bool IsWinAnsiOrMacRomanEncoding(FontEncoding encoding) {
 
 CPDF_TrueTypeFont::CPDF_TrueTypeFont(CPDF_Document* document,
                                      RetainPtr<CPDF_Dictionary> font_dict)
-    : CPDF_SimpleFont(document, std::move(font_dict)) {}
+    : CPDF_FaceBasedSimpleFont(document, std::move(font_dict)) {}
 
 CPDF_TrueTypeFont::~CPDF_TrueTypeFont() = default;
-
-bool CPDF_TrueTypeFont::IsTrueTypeFont() const {
-  return true;
-}
-
-const CPDF_TrueTypeFont* CPDF_TrueTypeFont::AsTrueTypeFont() const {
-  return this;
-}
 
 CPDF_TrueTypeFont* CPDF_TrueTypeFont::AsTrueTypeFont() {
   return this;
@@ -112,8 +105,9 @@ void CPDF_TrueTypeFont::LoadGlyphMap() {
 
       WideString wsUnicode = UnicodeFromCharCode(charcode);
       if (!wsUnicode.IsEmpty()) {
-        glyph_index_[charcode] = face->GetCharIndex(wsUnicode[0]);
-        encoding_.SetUnicode(charcode, wsUnicode[0]);
+        wchar_t front_char = wsUnicode.Front();
+        glyph_index_[charcode] = face->GetCharIndex(front_char);
+        encoding_.SetUnicode(charcode, front_char);
       }
     }
     return;
@@ -251,10 +245,8 @@ void CPDF_TrueTypeFont::SetGlyphIndicesFromFirstChar() {
     return;
   }
 
-  auto it = std::begin(glyph_index_);
-  std::fill(it, it + start_char, 0);
-  uint16_t glyph = 3;
-  for (int charcode = start_char; charcode < 256; charcode++, glyph++) {
-    glyph_index_[charcode] = glyph;
-  }
+  auto [zeroed_glyphs, set_glyphs] =
+      pdfium::span(glyph_index_).split_at(static_cast<size_t>(start_char));
+  std::ranges::fill(zeroed_glyphs, 0);
+  std::iota(set_glyphs.begin(), set_glyphs.end(), 3);
 }

@@ -10,27 +10,19 @@
 #include <algorithm>
 
 #include "core/fxcrt/check_op.h"
-#include "core/fxcrt/compiler_specific.h"
-#include "core/fxcrt/fx_memcpy_wrappers.h"
+#include "core/fxcrt/fx_memory.h"
 #include "core/fxcrt/fx_string.h"
 #include "core/fxcrt/fx_system.h"
 #include "core/fxcrt/notreached.h"
-#include "core/fxge/agg/cfx_agg_imagerenderer.h"
 #include "core/fxge/cfx_font.h"
+#include "core/fxge/cfx_gemodule.h"
 #include "core/fxge/dib/cfx_dibbase.h"
 #include "core/fxge/dib/cfx_dibitmap.h"
 #include "core/fxge/text_char_pos.h"
 
 CTextOnlyPrinterDriver::CTextOnlyPrinterDriver(HDC hDC)
     : dc_handle_(hDC),
-      width_(INT_MAX),
-      height_(INT_MAX),
-      horz_size_(INT_MAX),
-      vert_size_(INT_MAX),
-      origin_y_(0.0f),
-      set_origin_(false) {
-  bits_per_pixel_ = ::GetDeviceCaps(dc_handle_, BITSPIXEL);
-}
+      bits_per_pixel_(::GetDeviceCaps(dc_handle_, BITSPIXEL)) {}
 
 CTextOnlyPrinterDriver::~CTextOnlyPrinterDriver() = default;
 
@@ -38,24 +30,27 @@ DeviceType CTextOnlyPrinterDriver::GetDeviceType() const {
   return DeviceType::kPrinter;
 }
 
-int CTextOnlyPrinterDriver::GetDeviceCaps(int caps_id) const {
-  switch (caps_id) {
-    case FXDC_PIXEL_WIDTH:
-      return width_;
-    case FXDC_PIXEL_HEIGHT:
-      return height_;
-    case FXDC_BITS_PIXEL:
-      return bits_per_pixel_;
-    case FXDC_RENDER_CAPS:
-      return 0;
-    case FXDC_HORZ_SIZE:
-      return horz_size_;
-    case FXDC_VERT_SIZE:
-      return vert_size_;
-    default:
-      NOTREACHED();
-  }
+int CTextOnlyPrinterDriver::GetPixelWidth() const {
+  return INT_MAX;
 }
+
+int CTextOnlyPrinterDriver::GetPixelHeight() const {
+  return INT_MAX;
+}
+
+int CTextOnlyPrinterDriver::GetBitsPerPixel() const {
+  return bits_per_pixel_;
+}
+
+int CTextOnlyPrinterDriver::GetHorzSize() const {
+  return INT_MAX;
+}
+
+int CTextOnlyPrinterDriver::GetVertSize() const {
+  return INT_MAX;
+}
+
+void CTextOnlyPrinterDriver::Clear(uint32_t color) {}
 
 void CTextOnlyPrinterDriver::SaveState() {}
 
@@ -95,7 +90,7 @@ bool CTextOnlyPrinterDriver::SetDIBits(RetainPtr<const CFX_DIBBase> bitmap,
 }
 
 FX_RECT CTextOnlyPrinterDriver::GetClipBox() const {
-  return FX_RECT(0, 0, width_, height_);
+  return FX_RECT(0, 0, INT_MAX, INT_MAX);
 }
 
 bool CTextOnlyPrinterDriver::StretchDIBits(RetainPtr<const CFX_DIBBase> bitmap,
@@ -127,7 +122,7 @@ bool CTextOnlyPrinterDriver::DrawDeviceText(
     float font_size,
     uint32_t color,
     const CFX_TextRenderOptions& /*options*/) {
-  if (g_pdfium_print_mode != WindowsPrintMode::kTextOnly) {
+  if (CFX_GEModule::GetPrintMode() != WindowsPrintMode::kTextOnly) {
     return false;
   }
   if (pCharPos.empty() || !font) {
@@ -165,12 +160,14 @@ bool CTextOnlyPrinterDriver::DrawDeviceText(
     wsText += charpos.unicode_;
   }
   ByteString text = wsText.ToDefANSI();
-  auto text_span = text.span();
+  auto text_span = pdfium::as_bytes(text.span());
+  uint8_t buffer[1026];
+  auto [header_span, buffer_span] = pdfium::span(buffer).split_at<2>();
+  auto header_span16 = fxcrt::reinterpret_span<uint16_t>(header_span);
   while (!text_span.empty()) {
-    uint8_t buffer[1026];
     size_t send_len = std::min<size_t>(text_span.size(), 1024);
-    *(reinterpret_cast<uint16_t*>(buffer)) = static_cast<uint16_t>(send_len);
-    UNSAFE_TODO(FXSYS_memcpy(buffer + 2, text_span.data(), send_len));
+    header_span16[0] = static_cast<uint16_t>(send_len);
+    buffer_span.copy_prefix_from(text_span.first(send_len));
     ::GdiComment(dc_handle_, static_cast<UINT>(send_len + 2), buffer);
     text_span = text_span.subspan(send_len);
   }

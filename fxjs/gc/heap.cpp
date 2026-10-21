@@ -7,6 +7,7 @@
 #include <utility>
 
 #include "core/fxcrt/check.h"
+#include "core/fxcrt/check_op.h"
 #include "core/fxcrt/fx_system.h"
 #include "v8/include/cppgc/heap.h"
 
@@ -39,6 +40,14 @@ class CFXGC_Platform final : public cppgc::Platform {
     // v8::Isolate pointer the first time. For non-default platforms this will
     // require getting the appropriate task runner.
     return g_platform->GetForegroundTaskRunner(g_isolate);
+  }
+
+  std::shared_ptr<cppgc::TaskRunner> GetForegroundTaskRunner(
+      cppgc::TaskPriority priority) override {
+    // V8's default platform creates a new task runner when passed the
+    // v8::Isolate pointer the first time. For non-default platforms this will
+    // require getting the appropriate task runner.
+    return g_platform->GetForegroundTaskRunner(g_isolate, priority);
   }
 
   std::unique_ptr<cppgc::JobHandle> PostJob(
@@ -91,7 +100,7 @@ void FXGC_ForceGarbageCollection(cppgc::Heap* heap) {
 
 void FXGCHeapDeleter::operator()(cppgc::Heap* heap) {
   DCHECK(heap);
-  DCHECK(g_platform_ref_count > 0);
+  DCHECK_GT(g_platform_ref_count, 0);
   --g_platform_ref_count;
 
   FXGC_ForceGarbageCollection(heap);

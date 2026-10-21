@@ -58,7 +58,7 @@ bool CPWL_Edit::RepositionChildWnd() {
       return false;
     }
   }
-  if (this_observed->caret_ && !HasFlag(PES_TEXTOVERFLOW)) {
+  if (this_observed->caret_ && !HasFlag(Styles::kEditTextOverflow)) {
     CFX_FloatRect rect = this_observed->GetClientRect();
     if (!rect.IsEmpty()) {
       // +1 for caret beside border
@@ -91,21 +91,6 @@ bool CPWL_Edit::CanSelectAll() const {
   return GetSelectWordRange() != edit_impl_->GetWholeWordRange();
 }
 
-bool CPWL_Edit::CanCopy() const {
-  return !HasFlag(PES_PASSWORD) && edit_impl_->IsSelected();
-}
-
-bool CPWL_Edit::CanCut() const {
-  return CanCopy() && !IsReadOnly();
-}
-
-void CPWL_Edit::CutText() {
-  if (!CanCut()) {
-    return;
-  }
-  edit_impl_->ClearSelection();
-}
-
 void CPWL_Edit::OnCreated() {
   SetFontSize(GetCreationParams()->fFontSize);
   edit_impl_->SetFontMap(GetFontMap());
@@ -113,7 +98,7 @@ void CPWL_Edit::OnCreated() {
   edit_impl_->Initialize();
 
   if (CPWL_ScrollBar* pScroll = GetVScrollBar()) {
-    pScroll->RemoveFlag(PWS_AUTOTRANSPARENT);
+    pScroll->RemoveFlag(Styles::kWindowAutoTransparent);
     pScroll->SetTransparency(255);
   }
 
@@ -122,31 +107,31 @@ void CPWL_Edit::OnCreated() {
 }
 
 void CPWL_Edit::SetParamByFlag() {
-  if (HasFlag(PES_RIGHT)) {
+  if (HasFlag(Styles::kEditRight)) {
     edit_impl_->SetAlignmentH(2);
-  } else if (HasFlag(PES_MIDDLE)) {
+  } else if (HasFlag(Styles::kEditMiddle)) {
     edit_impl_->SetAlignmentH(1);
   } else {
     edit_impl_->SetAlignmentH(0);
   }
 
-  if (HasFlag(PES_CENTER)) {
+  if (HasFlag(Styles::kEditCenter)) {
     edit_impl_->SetAlignmentV(1);
   } else {
     edit_impl_->SetAlignmentV(0);
   }
 
-  if (HasFlag(PES_PASSWORD)) {
+  if (HasFlag(Styles::kEditPassword)) {
     edit_impl_->SetPasswordChar('*');
   }
 
-  edit_impl_->SetMultiLine(HasFlag(PES_MULTILINE));
-  edit_impl_->SetAutoReturn(HasFlag(PES_AUTORETURN));
-  edit_impl_->SetAutoFontSize(HasFlag(PWS_AUTOFONTSIZE));
-  edit_impl_->SetAutoScroll(HasFlag(PES_AUTOSCROLL));
-  edit_impl_->EnableUndo(HasFlag(PES_UNDO));
+  edit_impl_->SetMultiLine(HasFlag(Styles::kEditMultiline));
+  edit_impl_->SetAutoReturn(HasFlag(Styles::kEditAutoReturn));
+  edit_impl_->SetAutoFontSize(HasFlag(Styles::kWindowAutoFontSize));
+  edit_impl_->SetAutoScroll(HasFlag(Styles::kEditAutoScroll));
+  edit_impl_->EnableUndo(HasFlag(Styles::kEditUndo));
 
-  if (HasFlag(PES_TEXTOVERFLOW)) {
+  if (HasFlag(Styles::kEditTextOverflow)) {
     SetClipRect(CFX_FloatRect());
     edit_impl_->SetTextOverflow(true);
   } else {
@@ -207,7 +192,7 @@ void CPWL_Edit::DrawThisAppearance(CFX_RenderDevice* pDevice,
   CFX_FloatRect rcClip;
   CPVT_WordRange wrRange = edit_impl_->GetVisibleWordRange();
   CPVT_WordRange* pRange = nullptr;
-  if (!HasFlag(PES_TEXTOVERFLOW)) {
+  if (!HasFlag(Styles::kEditTextOverflow)) {
     rcClip = GetClientRect();
     pRange = &wrRange;
   }
@@ -218,7 +203,7 @@ void CPWL_Edit::DrawThisAppearance(CFX_RenderDevice* pDevice,
 
 void CPWL_Edit::OnSetFocus() {
   ObservedPtr<CPWL_Edit> this_observed(this);
-  this_observed->SetEditCaret(true);
+  this_observed->SetVisibleEditCaret();
   if (!this_observed) {
     return;
   }
@@ -292,7 +277,7 @@ float CPWL_Edit::GetCharArrayAutoFontSize(const CPDF_Font* font,
 }
 
 void CPWL_Edit::SetCharArray(int32_t nCharArray) {
-  if (!HasFlag(PES_CHARARRAY) || nCharArray <= 0) {
+  if (!HasFlag(Styles::kEditCharArray) || nCharArray <= 0) {
     return;
   }
 
@@ -300,7 +285,7 @@ void CPWL_Edit::SetCharArray(int32_t nCharArray) {
   edit_impl_->SetTextOverflow(true);
   edit_impl_->Paint();
 
-  if (!HasFlag(PWS_AUTOFONTSIZE)) {
+  if (!HasFlag(Styles::kWindowAutoFontSize)) {
     return;
   }
 
@@ -362,43 +347,7 @@ bool CPWL_Edit::OnKeyDown(FWL_VKEYCODE nKeyCode, Mask<FWL_EVENTFLAG> nFlag) {
     }
   }
 
-  bool bRet = this_observed->OnKeyDownInternal(nKeyCode, nFlag);
-
-  // In case of implementation swallow the OnKeyDown event.
-  if (this_observed->IsProceedtoOnChar(nKeyCode, nFlag)) {
-    return true;
-  }
-  return bRet;
-}
-
-// static
-bool CPWL_Edit::IsProceedtoOnChar(FWL_VKEYCODE nKeyCode,
-                                  Mask<FWL_EVENTFLAG> nFlag) {
-  bool bCtrl = IsPlatformShortcutKey(nFlag);
-  bool bAlt = IsALTKeyDown(nFlag);
-  if (bCtrl && !bAlt) {
-    // hot keys for edit control.
-    switch (nKeyCode) {
-      case FWL_VKEY_A:
-      case FWL_VKEY_C:
-      case FWL_VKEY_V:
-      case FWL_VKEY_X:
-      case FWL_VKEY_Z:
-        return true;
-      default:
-        break;
-    }
-  }
-  // control characters.
-  switch (nKeyCode) {
-    case FWL_VKEY_Escape:
-    case FWL_VKEY_Back:
-    case FWL_VKEY_Return:
-    case FWL_VKEY_Space:
-      return true;
-    default:
-      return false;
-  }
+  return this_observed->OnKeyDownInternal(nKeyCode, nFlag);
 }
 
 bool CPWL_Edit::OnChar(uint16_t nChar, Mask<FWL_EVENTFLAG> nFlag) {
@@ -451,7 +400,7 @@ bool CPWL_Edit::OnChar(uint16_t nChar, Mask<FWL_EVENTFLAG> nFlag) {
 bool CPWL_Edit::OnMouseWheel(Mask<FWL_EVENTFLAG> nFlag,
                              const CFX_PointF& point,
                              const CFX_Vector& delta) {
-  if (!HasFlag(PES_MULTILINE)) {
+  if (!HasFlag(Styles::kEditMultiline)) {
     return false;
   }
 
@@ -527,7 +476,7 @@ void CPWL_Edit::CreateEditCaret(const CreateParams& cp) {
   }
 
   CreateParams ecp = cp;
-  ecp.dwFlags = PWS_NOREFRESHCLIP;
+  ecp.dwFlags = Styles::kWindowNoRefreshClip;
   ecp.dwBorderWidth = 0;
   ecp.nBorderStyle = BorderStyle::kSolid;
   ecp.rcRectWnd = CFX_FloatRect();
@@ -548,33 +497,22 @@ float CPWL_Edit::GetFontSize() const {
   return edit_impl_->GetFontSize();
 }
 
+void CPWL_Edit::SetTextDirection(
+    CFX_BidiResolver::ParagraphDirection direction) {
+  edit_impl_->SetTextDirection(direction);
+}
+
+CFX_BidiResolver::ParagraphDirection CPWL_Edit::GetTextDirection() const {
+  return edit_impl_->GetTextDirection();
+}
+
 bool CPWL_Edit::OnKeyDownInternal(FWL_VKEYCODE nKeyCode,
                                   Mask<FWL_EVENTFLAG> nFlag) {
   if (mouse_down_) {
     return true;
   }
 
-  bool bRet = CPWL_Wnd::OnKeyDown(nKeyCode, nFlag);
-
-  // FILTER
-  switch (nKeyCode) {
-    default:
-      return false;
-    case FWL_VKEY_Delete:
-    case FWL_VKEY_Up:
-    case FWL_VKEY_Down:
-    case FWL_VKEY_Left:
-    case FWL_VKEY_Right:
-    case FWL_VKEY_Home:
-    case FWL_VKEY_End:
-    case FWL_VKEY_Insert:
-    case FWL_VKEY_A:
-    case FWL_VKEY_C:
-    case FWL_VKEY_V:
-    case FWL_VKEY_X:
-    case FWL_VKEY_Z:
-      break;
-  }
+  CPWL_Wnd::OnKeyDown(nKeyCode, nFlag);
 
   if (nKeyCode == FWL_VKEY_Delete && edit_impl_->IsSelected()) {
     nKeyCode = FWL_VKEY_Unknown;
@@ -583,11 +521,6 @@ bool CPWL_Edit::OnKeyDownInternal(FWL_VKEYCODE nKeyCode,
   switch (nKeyCode) {
     case FWL_VKEY_Delete:
       Delete();
-      return true;
-    case FWL_VKEY_Insert:
-      if (IsSHIFTKeyDown(nFlag)) {
-        PasteText();
-      }
       return true;
     case FWL_VKEY_Up:
       edit_impl_->OnVK_UP(IsSHIFTKeyDown(nFlag));
@@ -607,18 +540,39 @@ bool CPWL_Edit::OnKeyDownInternal(FWL_VKEYCODE nKeyCode,
     case FWL_VKEY_End:
       edit_impl_->OnVK_END(IsSHIFTKeyDown(nFlag), IsCTRLKeyDown(nFlag));
       return true;
-    case FWL_VKEY_Unknown:
-      if (!IsSHIFTKeyDown(nFlag)) {
-        ClearSelection();
-      } else {
-        CutText();
+    case FWL_VKEY_A:
+      if (IsPlatformShortcutKey(nFlag) && !IsSHIFTKeyDown(nFlag) &&
+          !IsALTKeyDown(nFlag)) {
+        SelectAllText();
+        return true;
       }
+      return false;
+#if !BUILDFLAG(IS_APPLE)
+    // Only non-Apple platforms use Ctrl+Y for Redo.
+    case FWL_VKEY_Y:
+      if (IsPlatformShortcutKey(nFlag) && !IsSHIFTKeyDown(nFlag) &&
+          !IsALTKeyDown(nFlag)) {
+        Redo();
+        return true;
+      }
+      return false;
+#endif
+    case FWL_VKEY_Z:
+      if (IsPlatformShortcutKey(nFlag) && !IsALTKeyDown(nFlag)) {
+        if (IsSHIFTKeyDown(nFlag)) {
+          Redo();
+        } else {
+          Undo();
+        }
+        return true;
+      }
+      return false;
+    case FWL_VKEY_Unknown:
+      ClearSelection();
       return true;
     default:
-      break;
+      return false;
   }
-
-  return bRet;
 }
 
 bool CPWL_Edit::OnCharInternal(uint16_t nChar, Mask<FWL_EVENTFLAG> nFlag) {
@@ -632,76 +586,28 @@ bool CPWL_Edit::OnCharInternal(uint16_t nChar, Mask<FWL_EVENTFLAG> nFlag) {
   switch (nChar) {
     case pdfium::ascii::kNewline:
     case pdfium::ascii::kEscape:
+    case pdfium::ascii::kDelete:  // Delete is handled in OnKeyDown
       return false;
     default:
       break;
   }
 
-  bool bCtrl = IsPlatformShortcutKey(nFlag);
-  bool bAlt = IsALTKeyDown(nFlag);
-  bool bShift = IsSHIFTKeyDown(nFlag);
-
-  uint16_t word = nChar;
-
-  if (bCtrl && !bAlt) {
-    switch (nChar) {
-      case pdfium::ascii::kControlC:
-        CopyText();
-        return true;
-      case pdfium::ascii::kControlV:
-        PasteText();
-        return true;
-      case pdfium::ascii::kControlX:
-        CutText();
-        return true;
-      case pdfium::ascii::kControlA:
-        SelectAllText();
-        return true;
-      case pdfium::ascii::kControlZ:
-        if (bShift) {
-          Redo();
-        } else {
-          Undo();
-        }
-        return true;
-      default:
-        if (nChar < 32) {
-          return false;
-        }
-    }
+  if (IsPlatformShortcutKey(nFlag) && !IsALTKeyDown(nFlag)) {
+    return false;
   }
 
   if (IsReadOnly()) {
     return true;
   }
 
-  if (edit_impl_->IsSelected() && word == pdfium::ascii::kBackspace) {
-    word = pdfium::ascii::kNul;
-  }
-
-  ClearSelection();
-
-  switch (word) {
-    case pdfium::ascii::kBackspace:
-      Backspace();
-      break;
-    case pdfium::ascii::kReturn:
-      InsertReturn();
-      break;
-    case pdfium::ascii::kNul:
-      break;
-    default:
-      InsertWord(word, GetCharSet());
-      break;
-  }
-
+  edit_impl_->TypeChar(nChar, GetCharSet());
   return true;
 }
 
 bool CPWL_Edit::OnLButtonDown(Mask<FWL_EVENTFLAG> nFlag,
                               const CFX_PointF& point) {
   CPWL_Wnd::OnLButtonDown(nFlag, point);
-  if (HasFlag(PES_TEXTOVERFLOW) || ClientHitTest(point)) {
+  if (HasFlag(Styles::kEditTextOverflow) || ClientHitTest(point)) {
     if (mouse_down_ && !InvalidateRect(nullptr)) {
       return true;
     }
@@ -731,7 +637,7 @@ bool CPWL_Edit::OnLButtonUp(Mask<FWL_EVENTFLAG> nFlag,
 bool CPWL_Edit::OnLButtonDblClk(Mask<FWL_EVENTFLAG> nFlag,
                                 const CFX_PointF& point) {
   CPWL_Wnd::OnLButtonDblClk(nFlag, point);
-  if (HasFlag(PES_TEXTOVERFLOW) || ClientHitTest(point)) {
+  if (HasFlag(Styles::kEditTextOverflow) || ClientHitTest(point)) {
     edit_impl_->SelectAll();
   }
 
@@ -745,7 +651,7 @@ bool CPWL_Edit::OnRButtonUp(Mask<FWL_EVENTFLAG> nFlag,
   }
 
   CPWL_Wnd::OnRButtonUp(nFlag, point);
-  if (!HasFlag(PES_TEXTOVERFLOW) && !ClientHitTest(point)) {
+  if (!HasFlag(Styles::kEditTextOverflow) && !ClientHitTest(point)) {
     return true;
   }
 
@@ -764,34 +670,28 @@ bool CPWL_Edit::OnMouseMove(Mask<FWL_EVENTFLAG> nFlag,
   return true;
 }
 
-void CPWL_Edit::SetEditCaret(bool bVisible) {
-  CFX_PointF ptHead;
-  CFX_PointF ptFoot;
-  if (bVisible) {
-    GetCaretInfo(&ptHead, &ptFoot);
-  }
-
-  SetCaret(bVisible, ptHead, ptFoot);
-  // Note, |this| may no longer be viable at this point. If more work needs to
-  // be done, check the return value of SetCaret().
-}
-
-void CPWL_Edit::GetCaretInfo(CFX_PointF* ptHead, CFX_PointF* ptFoot) const {
-  CPWL_EditImpl::Iterator* pIterator = edit_impl_->GetIterator();
-  pIterator->SetAt(edit_impl_->GetCaret());
+void CPWL_Edit::SetVisibleEditCaret() {
+  CPWL_EditImpl::Iterator* iterator = edit_impl_->GetIterator();
+  iterator->SetAt(edit_impl_->GetCaret());
   CPVT_Word word;
   CPVT_Line line;
-  if (pIterator->GetWord(word)) {
-    ptHead->x = word.ptWord.x + word.fWidth;
-    ptHead->y = word.ptWord.y + word.fAscent;
-    ptFoot->x = word.ptWord.x + word.fWidth;
-    ptFoot->y = word.ptWord.y + word.fDescent;
-  } else if (pIterator->GetLine(line)) {
-    ptHead->x = line.ptLine.x;
-    ptHead->y = line.ptLine.y + line.fLineAscent;
-    ptFoot->x = line.ptLine.x;
-    ptFoot->y = line.ptLine.y + line.fLineDescent;
+  CFX_PointF head;
+  CFX_PointF foot;
+  if (iterator->GetWord(word)) {
+    head.x = word.CaretX();
+    head.y = word.AscentY();
+    foot.x = head.x;
+    foot.y = word.DescentY();
+  } else if (iterator->GetLine(line)) {
+    head.x = iterator->GetLineCaretX(line);
+    head.y = line.ptLine.y + line.fLineAscent;
+    foot.x = head.x;
+    foot.y = line.ptLine.y + line.fLineDescent;
   }
+
+  SetCaret(/*bVisible=*/true, head, foot);
+  // Note, `this` may no longer be viable at this point. If more work needs to
+  // be done, check the return value of SetCaret().
 }
 
 bool CPWL_Edit::SetCaret(bool bVisible,
@@ -834,31 +734,9 @@ CFX_PointF CPWL_Edit::GetScrollPos() const {
   return edit_impl_->GetScrollPos();
 }
 
-void CPWL_Edit::CopyText() {}
-
-void CPWL_Edit::PasteText() {}
-
-void CPWL_Edit::InsertWord(uint16_t word, FX_Charset nCharset) {
-  if (!IsReadOnly()) {
-    edit_impl_->InsertWord(word, nCharset);
-  }
-}
-
-void CPWL_Edit::InsertReturn() {
-  if (!IsReadOnly()) {
-    edit_impl_->InsertReturn();
-  }
-}
-
 void CPWL_Edit::Delete() {
   if (!IsReadOnly()) {
     edit_impl_->Delete();
-  }
-}
-
-void CPWL_Edit::Backspace() {
-  if (!IsReadOnly()) {
-    edit_impl_->Backspace();
   }
 }
 
@@ -876,6 +754,10 @@ bool CPWL_Edit::Undo() {
 
 bool CPWL_Edit::Redo() {
   return CanRedo() && edit_impl_->Redo();
+}
+
+void CPWL_Edit::SetMaxUndoItemsForTest(size_t items) {
+  edit_impl_->SetMaxUndoItemsForTest(items);
 }
 
 void CPWL_Edit::SetReadyToInput() {

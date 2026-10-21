@@ -12,6 +12,7 @@
 #include <utility>
 
 #include "core/fxcrt/check.h"
+#include "core/fxcrt/check_op.h"
 #include "core/fxcrt/compiler_specific.h"
 #include "core/fxcrt/css/cfx_csscomputedstyle.h"
 #include "core/fxcrt/css/cfx_cssstyleselector.h"
@@ -517,7 +518,7 @@ float CXFA_TextLayout::Layout(const CFX_SizeF& size) {
 }
 
 bool CXFA_TextLayout::LayoutInternal(size_t szBlockIndex) {
-  DCHECK(szBlockIndex < CountBlocks());
+  DCHECK_LT(szBlockIndex, CountBlocks());
 
   if (!loader_ || loader_->fWidth < 1) {
     return false;
@@ -757,19 +758,10 @@ void CXFA_TextLayout::LoadText(CXFA_Node* pNode,
   float fSpaceAbove = 0;
   if (para) {
     fSpaceAbove = para->GetSpaceAbove();
-    if (fSpaceAbove < 0.1f) {
+    if (fSpaceAbove >= 0.1f) {
+      *pLinePos += fSpaceAbove;
+    } else {
       fSpaceAbove = 0;
-    }
-
-    switch (para->GetVerticalAlign()) {
-      case XFA_AttributeValue::Top:
-      case XFA_AttributeValue::Middle:
-      case XFA_AttributeValue::Bottom: {
-        *pLinePos += fSpaceAbove;
-        break;
-      }
-      default:
-        NOTREACHED();
     }
   }
 
@@ -796,7 +788,7 @@ bool CXFA_TextLayout::LoadRichText(const CFX_XMLNode* pXMLNode,
     return false;
   }
 
-  CXFA_TextParser::Context* pContext =
+  CXFA_TextParser::Context* context =
       text_parser_->GetParseContextFromMap(pXMLNode);
   CFX_CSSDisplay eDisplay = CFX_CSSDisplay::None;
   bool bContentNode = false;
@@ -807,7 +799,7 @@ bool CXFA_TextLayout::LoadRichText(const CFX_XMLNode* pXMLNode,
     bool bCurOl = false;
     bool bCurLi = false;
     const CFX_XMLElement* pElement = nullptr;
-    if (pContext) {
+    if (context) {
       if (pXMLNode->GetType() == CFX_XMLNode::Type::kText) {
         bContentNode = true;
       } else if (pXMLNode->GetType() == CFX_XMLNode::Type::kElement) {
@@ -819,7 +811,7 @@ bool CXFA_TextLayout::LoadRichText(const CFX_XMLNode* pXMLNode,
         bCurOl = true;
       }
 
-      eDisplay = pContext->GetDisplay();
+      eDisplay = context->GetDisplay();
       if (eDisplay != CFX_CSSDisplay::Block &&
           eDisplay != CFX_CSSDisplay::Inline &&
           eDisplay != CFX_CSSDisplay::ListItem) {
@@ -929,8 +921,8 @@ bool CXFA_TextLayout::LoadRichText(const CFX_XMLNode* pXMLNode,
       }
 
       if (!LoadRichText(pChildNode, textWidth, pLinePos,
-                        pContext ? pStyle : pParentStyle, bSavePieces,
-                        pLinkData, true, bIsOl, iLiCount)) {
+                        context ? pStyle : pParentStyle, bSavePieces, pLinkData,
+                        true, bIsOl, iLiCount)) {
         return false;
       }
     }
@@ -944,12 +936,12 @@ bool CXFA_TextLayout::LoadRichText(const CFX_XMLNode* pXMLNode,
       EndBreak(CFGAS_Char::BreakType::kLine, pLinePos, bSavePieces);
     }
   } else {
-    if (pContext) {
-      eDisplay = pContext->GetDisplay();
+    if (context) {
+      eDisplay = context->GetDisplay();
     }
   }
 
-  if (!pContext || bContentNode) {
+  if (!context || bContentNode) {
     return true;
   }
 

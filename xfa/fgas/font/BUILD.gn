@@ -28,6 +28,7 @@ source_set("font") {
     "../../:xfa_warnings",
   ]
   deps = [
+    "../../../constants",
     "../../../core/fpdfapi/font",
     "../../../core/fpdfapi/page",
     "../../../core/fpdfapi/parser",
@@ -38,10 +39,14 @@ source_set("font") {
 }
 
 pdfium_unittest_source_set("unittests") {
-  sources = [ "fgas_fontutils_unittest.cpp" ]
+  sources = [
+    "cfgas_fontmgr_unittest.cpp",
+    "fgas_fontutils_unittest.cpp",
+  ]
   deps = [
     ":font",
     "../../../core/fxcrt",
+    "../../../core/fxge",
   ]
   pdfium_root_dir = "../../../"
 }

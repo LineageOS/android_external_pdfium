@@ -90,12 +90,11 @@ class CPDF_Annot {
                       const CFX_Matrix& mtUser2Device,
                       AppearanceMode mode);
   bool DrawInContext(CPDF_Page* pPage,
-                     CPDF_RenderContext* pContext,
+                     CPDF_RenderContext* context,
                      const CFX_Matrix& mtUser2Device,
                      AppearanceMode mode);
 
   void ClearCachedAP();
-  void DrawBorder(CFX_RenderDevice* pDevice, const CFX_Matrix* pUser2Device);
   CPDF_Form* GetAPForm(CPDF_Page* pPage, AppearanceMode mode);
   void SetOpenState(bool bOpenState) { open_state_ = bOpenState; }
   void SetPopupAnnotOpenState(bool bOpenState);

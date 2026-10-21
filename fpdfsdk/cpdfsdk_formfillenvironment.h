@@ -193,7 +193,7 @@ class CPDFSDK_FormFillEnvironment final
   void SetCurrentPage(int iCurPage);
 
   // TODO(dsinclair): This should probably change to PDFium?
-  WideString FFI_GetAppName() const { return WideString::FromASCII("Acrobat"); }
+  WideString GetXfaAppName() const { return WideString::FromASCII("Acrobat"); }
 
   void GotoURL(const WideString& wsURL);
   FS_RECTF GetPageViewRect(IPDF_Page* page);
@@ -226,7 +226,6 @@ class CPDFSDK_FormFillEnvironment final
 
   WideString GetFilePath() const;
   ByteString GetAppName() const { return ByteString(); }
-  FPDF_FORMFILLINFO* GetFormFillInfo() const { return info_; }
   void SubmitForm(pdfium::span<const uint8_t> form_data, const WideString& URL);
 
   void SetFocusableAnnotSubtypes(
@@ -254,16 +253,18 @@ class CPDFSDK_FormFillEnvironment final
 
   // Support methods for Actions.
   void RunScript(const WideString& script, const RunScriptCallback& cb);
-  bool ExecuteDocumentOpenAction(const CPDF_Action& action,
-                                 std::set<const CPDF_Dictionary*>* visited);
-  bool ExecuteDocumentPageAction(const CPDF_Action& action,
-                                 CPDF_AAction::AActionType type,
-                                 std::set<const CPDF_Dictionary*>* visited);
+  bool ExecuteDocumentOpenAction(
+      const CPDF_Action& action,
+      std::set<RetainPtr<const CPDF_Dictionary>>* visited);
+  bool ExecuteDocumentPageAction(
+      const CPDF_Action& action,
+      CPDF_AAction::AActionType type,
+      std::set<RetainPtr<const CPDF_Dictionary>>* visited);
   bool ExecuteFieldAction(const CPDF_Action& action,
                           CPDF_AAction::AActionType type,
                           CPDF_FormField* pFormField,
                           CFFL_FieldAction* data,
-                          std::set<const CPDF_Dictionary*>* visited);
+                          std::set<RetainPtr<const CPDF_Dictionary>>* visited);
   void RunDocumentPageJavaScript(CPDF_AAction::AActionType type,
                                  const WideString& script);
   void RunDocumentOpenJavaScript(const WideString& sScriptName,

@@ -21,7 +21,6 @@
 #include "core/fxcrt/check.h"
 #include "core/fxcrt/compiler_specific.h"
 #include "core/fxcrt/fx_system.h"
-#include "core/fxcrt/notreached.h"
 
 namespace {
 
@@ -170,6 +169,14 @@ RetainPtr<const CPDF_Dictionary> CPDF_FileSpec::GetParamsDict() const {
 RetainPtr<CPDF_Dictionary> CPDF_FileSpec::GetMutableParamsDict() {
   return pdfium::WrapRetain(
       const_cast<CPDF_Dictionary*>(GetParamsDict().Get()));
+}
+
+RetainPtr<const CPDF_Dictionary> CPDF_FileSpec::GetFileSpecDict() const {
+  return pdfium::WrapRetain(obj_->AsDictionary());
+}
+
+RetainPtr<CPDF_Dictionary> CPDF_FileSpec::GetMutableFileSpecDict() {
+  return pdfium::WrapRetain(const_cast<CPDF_Dictionary*>(obj_->AsDictionary()));
 }
 
 WideString CPDF_FileSpec::EncodeFileName(const WideString& filepath) {

@@ -1,6 +1,5 @@
 #!/usr/bin/python
 
-import urllib2
 import os
 import sys
 from subprocess import call
@@ -40,32 +39,11 @@ COPY_FILES = [os.path.basename(__file__), ".git", "MODULE_LICENSE_BSD"] + MAKE_F
 REMOVE_FILES = [os.path.basename(__file__), ".git", ".gitignore"] + OWNERS_FILES
 
 def getStableChromiumVersion():
-   """ :return the latest chromium version """
-
-   chromiumVersions = urllib2.urlopen(CHROMIUM_VERSION_TRACKING_URL)
-
-   for chromiumVersionStr in chromiumVersions.read().split("\n"):
-       chromiumVersion = chromiumVersionStr.split(",")
-
-       if chromiumVersion[0] == CHROMIUM_OS and chromiumVersion[1] == CHROMIUM_BUILD_TYPE:
-           return chromiumVersion[2]
-
-   raise Exception("Could not find latest %s chromium version for %s at %s"
-                   % (CHROMIUM_BUILD_TYPE, CHROMIUM_OS, CHROMIUM_VERSION_TRACKING_URL))
+   return "0fa6d91e2faf313da8332688a96bd98b9d983a4d"
 
 
 def getPdfiumRevision():
-    """ :return the pdfium version used by the latest chromium version """
-
-    try:
-        deps = urllib2.urlopen("%s/%s/%s" % (CHROMIUM_SOURCE_URL, getStableChromiumVersion(),
-                                             CHROMIUM_DEPS_FILE))
-
-        # I seem to not be able to get the raw file, hence grep the html file
-        return deps.read().split("pdfium_revision&")[1].split("&#39;")[1]
-    except Exception as e:
-        raise Exception("Could not extract pdfium revision from %s/%s/%s: %s"
-                       % (CHROMIUM_SOURCE_URL, getStableChromiumVersion(), CHROMIUM_DEPS_FILE, e))
+   return "6f2272e1f3aaa141305475b83ef4eac2c1f527b8"
 
 
 def downloadPdfium(newDir, rev):

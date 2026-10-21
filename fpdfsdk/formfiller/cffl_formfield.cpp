@@ -10,6 +10,7 @@
 
 #include "constants/form_flags.h"
 #include "core/fpdfapi/page/cpdf_page.h"
+#include "core/fxcrt/cfx_bidi_resolver.h"
 #include "core/fxcrt/check.h"
 #include "core/fxge/cfx_renderdevice.h"
 #include "fpdfsdk/cpdfsdk_pageview.h"
@@ -334,26 +335,28 @@ CPWL_Wnd::CreateParams CFFL_FormField::GetCreateParam() {
 
   cp.rcRectWnd = GetPDFAnnotRect();
 
-  uint32_t dwCreateFlags = PWS_BORDER | PWS_BACKGROUND | PWS_VISIBLE;
-  uint32_t dwFieldFlag = widget_->GetFieldFlags();
-  if (dwFieldFlag & pdfium::form_flags::kReadOnly) {
-    dwCreateFlags |= PWS_READONLY;
+  fxcrt::Mask<CPWL_Wnd::Styles> create_flag = {
+      CPWL_Wnd::Styles::kWindowBorder, CPWL_Wnd::Styles::kWindowBackground,
+      CPWL_Wnd::Styles::kWindowVisible};
+  uint32_t field_flag = widget_->GetFieldFlags();
+  if (field_flag & pdfium::form_flags::kReadOnly) {
+    create_flag |= CPWL_Wnd::Styles::kWindowReadOnly;
   }
 
   std::optional<FX_COLORREF> color = widget_->GetFillColor();
   if (color.has_value()) {
-    cp.sBackgroundColor = CFX_Color(color.value());
+    cp.sBackgroundColor = CFX_Color::FromColorRef(color.value());
   }
   color = widget_->GetBorderColor();
   if (color.has_value()) {
-    cp.sBorderColor = CFX_Color(color.value());
+    cp.sBorderColor = CFX_Color::FromColorRef(color.value());
   }
 
-  cp.sTextColor = CFX_Color(CFX_Color::Type::kGray, 0);
+  cp.sTextColor = CFX_Color::MakeGray(0.0f);
 
   color = widget_->GetTextColor();
   if (color.has_value()) {
-    cp.sTextColor = CFX_Color(color.value());
+    cp.sTextColor = CFX_Color::FromColorRef(color.value());
   }
 
   cp.fFontSize = widget_->GetFontSize();
@@ -373,10 +376,10 @@ CPWL_Wnd::CreateParams CFFL_FormField::GetCreateParam() {
   }
 
   if (cp.fFontSize <= 0) {
-    dwCreateFlags |= PWS_AUTOFONTSIZE;
+    create_flag |= CPWL_Wnd::Styles::kWindowAutoFontSize;
   }
 
-  cp.dwFlags = dwCreateFlags;
+  cp.dwFlags = create_flag;
   return cp;
 }
 
@@ -578,6 +581,14 @@ void CFFL_FormField::SavePWLWindowState(const CPDFSDK_PageView* pPageView) {}
 
 void CFFL_FormField::RecreatePWLWindowFromSavedState(
     const CPDFSDK_PageView* pPageView) {}
+
+void CFFL_FormField::UpdatePWLWindowTextDirection() {
+  CFX_BidiResolver::ParagraphDirection direction = widget_->GetTextDirection();
+
+  for (const auto& [page_view, wnd] : maps_) {
+    wnd->SetTextDirection(direction);
+  }
+}
 
 CFFL_PerWindowData* CFFL_FormField::GetPerPWLWindowData(
     const CPDFSDK_PageView* pPageView) {

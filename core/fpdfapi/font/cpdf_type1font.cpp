@@ -14,12 +14,10 @@
 #include "build/build_config.h"
 #include "core/fpdfapi/parser/cpdf_dictionary.h"
 #include "core/fxcrt/compiler_specific.h"
-#include "core/fxcrt/fx_memcpy_wrappers.h"
 #include "core/fxcrt/fx_system.h"
 #include "core/fxcrt/span_util.h"
-#include "core/fxge/cfx_fontmapper.h"
 #include "core/fxge/cfx_gemodule.h"
-#include "core/fxge/freetype/fx_freetype.h"
+#include "core/fxge/cfx_standardfont.h"
 #include "core/fxge/fx_font.h"
 
 #if BUILDFLAG(IS_APPLE)
@@ -73,7 +71,7 @@ bool UseType1Charmap(const RetainPtr<CFX_Face>& face) {
 
 CPDF_Type1Font::CPDF_Type1Font(CPDF_Document* document,
                                RetainPtr<CPDF_Dictionary> font_dict)
-    : CPDF_SimpleFont(document, std::move(font_dict)) {
+    : CPDF_FaceBasedSimpleFont(document, std::move(font_dict)) {
 #if BUILDFLAG(IS_APPLE)
   ext_gid_.fill(0xffff);
 #endif
@@ -81,23 +79,17 @@ CPDF_Type1Font::CPDF_Type1Font(CPDF_Document* document,
 
 CPDF_Type1Font::~CPDF_Type1Font() = default;
 
-bool CPDF_Type1Font::IsType1Font() const {
-  return true;
-}
-
-const CPDF_Type1Font* CPDF_Type1Font::AsType1Font() const {
-  return this;
-}
-
 CPDF_Type1Font* CPDF_Type1Font::AsType1Font() {
   return this;
 }
 
 bool CPDF_Type1Font::Load() {
-  base14_font_ = CFX_FontMapper::GetStandardFontName(&base_font_name_);
-  if (!IsBase14Font()) {
+  base14_font_ = CFX_StandardFont::GetStandardFontIndex(base_font_name_);
+  if (!base14_font_.has_value()) {
     return LoadCommon();
   }
+  base_font_name_ =
+      CFX_StandardFont::GetCanonicalFontName(base14_font_.value());
 
   RetainPtr<const CPDF_Dictionary> font_desc =
       font_dict_->GetDictFor("FontDescriptor");
@@ -109,11 +101,11 @@ bool CPDF_Type1Font::Load() {
     flags_ = pdfium::kFontStyleNonSymbolic;
   }
   if (IsFixedFont()) {
-    std::fill(std::begin(char_width_), std::end(char_width_), 600);
+    std::ranges::fill(char_width_, 600);
   }
-  if (base14_font_ == CFX_FontMapper::kSymbol) {
+  if (base14_font_ == CFX_StandardFont::kSymbol) {
     base_encoding_ = FontEncoding::kAdobeSymbol;
-  } else if (base14_font_ == CFX_FontMapper::kDingbats) {
+  } else if (base14_font_ == CFX_StandardFont::kDingbats) {
     base_encoding_ = FontEncoding::kZapfDingbats;
   } else if (FontStyleIsNonSymbolic(flags_)) {
     base_encoding_ = FontEncoding::kStandard;
@@ -223,7 +215,7 @@ void CPDF_Type1Font::LoadGlyphMap() {
             GetAdobeCharName(base_encoding_, char_names_, charcode);
         if (name) {
           encoding_.SetUnicode(charcode, UnicodeFromAdobeName(name));
-          glyph_index_[charcode] = font_.GetFace()->GetNameIndex(name);
+          glyph_index_[charcode] = font_.GetNameIndex(name);
           SetExtGID(name, charcode);
         } else {
           glyph_index_[charcode] = face->GetCharIndex(charcode);
@@ -248,7 +240,7 @@ void CPDF_Type1Font::LoadGlyphMap() {
 
       encoding_.SetUnicode(charcode, UnicodeFromAdobeName(name));
       const char* pStrUnicode = GlyphNameRemap(name);
-      int name_index = font_.GetFace()->GetNameIndex(name);
+      int name_index = font_.GetNameIndex(name);
       if (pStrUnicode && name_index == 0) {
         name = pStrUnicode;
       }
@@ -278,7 +270,7 @@ void CPDF_Type1Font::LoadGlyphMap() {
                                           static_cast<uint32_t>(charcode));
       if (name) {
         encoding_.SetUnicode(charcode, UnicodeFromAdobeName(name));
-        glyph_index_[charcode] = font_.GetFace()->GetNameIndex(name);
+        glyph_index_[charcode] = font_.GetNameIndex(name);
       } else {
         glyph_index_[charcode] =
             face->GetCharIndex(static_cast<uint32_t>(charcode));
@@ -308,7 +300,7 @@ void CPDF_Type1Font::LoadGlyphMap() {
     }
 
     encoding_.SetUnicode(charcode, UnicodeFromAdobeName(name));
-    glyph_index_[charcode] = font_.GetFace()->GetNameIndex(name);
+    glyph_index_[charcode] = font_.GetNameIndex(name);
     if (glyph_index_[charcode] != 0) {
       continue;
     }
@@ -332,12 +324,12 @@ void CPDF_Type1Font::LoadGlyphMap() {
 
 bool CPDF_Type1Font::IsSymbolicFont() const {
   return base14_font_.has_value() &&
-         CFX_FontMapper::IsSymbolicFont(base14_font_.value());
+         CFX_StandardFont::IsSymbolicFont(base14_font_.value());
 }
 
 bool CPDF_Type1Font::IsFixedFont() const {
   return base14_font_.has_value() &&
-         CFX_FontMapper::IsFixedFont(base14_font_.value());
+         CFX_StandardFont::IsFixedFont(base14_font_.value());
 }
 
 #if BUILDFLAG(IS_APPLE)

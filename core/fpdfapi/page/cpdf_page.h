@@ -51,6 +51,11 @@ class CPDF_Page final : public IPDF_Page, public CPDF_PageObjectHolder {
 
   CONSTRUCT_VIA_MAKE_RETAIN;
 
+  // Ensures `page_dict` is non-null and has a /Type key with name value /Page.
+  static bool IsValidPageDict(const CPDF_Dictionary* page_dict);
+  // Like IsValidPageDict(), but allows the /Type key to be missing.
+  static bool IsValidPageDictLoose(const CPDF_Dictionary* page_dict);
+
   // IPDF_Page:
   CPDF_Page* AsPDFPage() override;
   CPDFXFA_Page* AsXFAPage() override;
@@ -85,10 +90,10 @@ class CPDF_Page final : public IPDF_Page, public CPDF_PageObjectHolder {
   CPDF_PageImageCache* GetPageImageCache() { return page_image_cache_.get(); }
   RenderContextIface* GetRenderContext() { return render_context_.get(); }
 
-  // `pContext` cannot be null. `SetRenderContext()` cannot be called if the
+  // `context` cannot be null. `SetRenderContext()` cannot be called if the
   // page already has a render context. Use `ClearRenderContext()` to reset the
   // render context.
-  void SetRenderContext(std::unique_ptr<RenderContextIface> pContext);
+  void SetRenderContext(std::unique_ptr<RenderContextIface> context);
   void ClearRenderContext();
 
   void SetView(View* pView) { view_.Reset(pView); }

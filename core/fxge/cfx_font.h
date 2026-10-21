@@ -11,9 +11,11 @@
 
 #include <memory>
 #include <optional>
+#include <vector>
 
 #include "build/build_config.h"
 #include "core/fxcrt/bytestring.h"
+#include "core/fxcrt/cfx_read_only_container_stream.h"
 #include "core/fxcrt/data_vector.h"
 #include "core/fxcrt/fx_codepage_forward.h"
 #include "core/fxcrt/fx_coordinates.h"
@@ -22,17 +24,13 @@
 #include "core/fxcrt/span.h"
 #include "core/fxcrt/unowned_ptr_exclusion.h"
 #include "core/fxge/cfx_face.h"
-#include "core/fxge/freetype/fx_freetype.h"
-
-#if defined(PDF_USE_SKIA)
 #include "core/fxge/fx_font.h"
-#endif
 
+class CFX_CTTGSUBTable;
 class CFX_GlyphBitmap;
 class CFX_GlyphCache;
 class CFX_Path;
 class CFX_SubstFont;
-class IFX_SeekableReadStream;
 struct CFX_TextRenderOptions;
 
 class CFX_Font {
@@ -61,45 +59,53 @@ class CFX_Font {
   CFX_Font();
   ~CFX_Font();
 
-  void LoadSubst(const ByteString& face_name,
-                 bool bTrueType,
-                 uint32_t flags,
-                 int weight,
-                 int italic_angle,
-                 FX_CodePage code_page,
-                 bool bVertical);
+  // Copies span data into font.
+  bool LoadFaceZeroFromSpan(pdfium::span<const uint8_t> src_span,
+                            bool force_vertical,
+                            uint64_t object_tag);
 
-  bool LoadEmbedded(pdfium::span<const uint8_t> src_span,
-                    bool force_vertical,
-                    uint64_t object_tag);
+  bool LoadFaceFromSpanStream(const RetainPtr<CFX_ReadOnlySpanStream>& stream,
+                              int face_index,
+                              uint64_t object_tag);
+
+  void LoadSubstFace(const ByteString& face_name,
+                     bool bTrueType,
+                     uint32_t flags,
+                     int weight,
+                     int italic_angle,
+                     FX_CodePage code_page,
+                     bool bVertical);
+
   RetainPtr<CFX_Face> GetFace() const { return face_; }
-  bool HasFaceRec() const { return face_ && face_->GetRec(); }
+  bool HasFace() const { return !!face_; }
   CFX_SubstFont* GetSubstFont() const { return subst_font_.get(); }
   int GetSubstFontItalicAngle() const;
+  std::vector<CharCodeAndIndex> GetCharCodesAndIndices(char32_t max_char);
 
-#if defined(PDF_ENABLE_XFA)
-  bool LoadFile(RetainPtr<IFX_SeekableReadStream> pFile, int nFaceIndex);
-
-#if !BUILDFLAG(IS_WIN)
-  void SetFace(RetainPtr<CFX_Face> face);
-  void SetFontSpan(pdfium::span<uint8_t> pSpan) { font_data_ = pSpan; }
+#if defined(PDF_ENABLE_XFA) && !BUILDFLAG(IS_WIN)
+  void SetFaceFromFont(const CFX_Font& that);
+  void SetFontSpan(pdfium::span<const uint8_t> pSpan) { font_data_ = pSpan; }
   void SetSubstFont(std::unique_ptr<CFX_SubstFont> subst);
-#endif  // !BUILDFLAG(IS_WIN)
-#endif  // defined(PDF_ENABLE_XFA)
+#endif  // defined(PDF_ENABLE_XFA) && !BUILDFLAG(IS_WIN)
 
   const CFX_GlyphBitmap* LoadGlyphBitmap(
       uint32_t glyph_index,
-      bool bFontStyle,
+      bool is_cid_font,
       const CFX_Matrix& matrix,
       int dest_width,
-      int anti_alias,
+      FontAntiAliasingMode anti_alias,
       CFX_TextRenderOptions* text_options) const;
   const CFX_Path* LoadGlyphPath(uint32_t glyph_index, int dest_width) const;
+
+  bool HasAnyGlyphs() const;
+  int GetCharIndex(uint32_t code) const;
+  int GetNameIndex(const char* name) const;
   int GetGlyphWidth(uint32_t glyph_index) const;
   int GetGlyphWidth(uint32_t glyph_index, int dest_width, int weight) const;
   int GetAscent() const;
   int GetDescent() const;
   std::optional<FX_RECT> GetGlyphBBox(uint32_t glyph_index);
+  std::optional<FX_RECT> GetCharBBox(uint32_t code, uint32_t glyph_index);
   bool IsItalic() const;
   bool IsBold() const;
   bool IsFixedWidth() const;
@@ -108,6 +114,7 @@ class CFX_Font {
   ByteString GetFamilyName() const;
   ByteString GetBaseFontName() const;
   bool IsTTFont() const;
+  std::unique_ptr<CFX_CTTGSUBTable> ParseGSUBTable() const;
 
   // Raw bounding box.
   std::optional<FX_RECT> GetRawBBox() const;
@@ -118,13 +125,12 @@ class CFX_Font {
   FontType GetFontType() const { return font_type_; }
   void SetFontType(FontType type) { font_type_ = type; }
   uint64_t GetObjectTag() const { return object_tag_; }
-  pdfium::raw_span<uint8_t> GetFontSpan() const { return font_data_; }
+  pdfium::raw_span<const uint8_t> GetFontSpan() const { return font_data_; }
   std::unique_ptr<CFX_Path> LoadGlyphPathImpl(uint32_t glyph_index,
                                               int dest_width) const;
   int GetGlyphWidthImpl(uint32_t glyph_index, int dest_width, int weight) const;
 
 #if defined(PDF_USE_SKIA)
-  CFX_TypeFace* GetDeviceCache() const;
   bool IsSubstFontBold() const;
 #endif
 
@@ -141,17 +147,12 @@ class CFX_Font {
 #endif
   ByteString GetFamilyNameOrUntitled() const;
 
-#if defined(PDF_ENABLE_XFA)
-  // |owned_file_| must outlive |owned_stream_rec_|.
-  RetainPtr<IFX_SeekableReadStream> owned_file_;
-  std::unique_ptr<FXFT_StreamRec> owned_stream_rec_;  // Must outlive |face_|.
-#endif
-
+  // `font_data_allocation_` must outlive `face_`.
+  DataVector<uint8_t> font_data_allocation_;
   mutable RetainPtr<CFX_Face> face_;
   mutable RetainPtr<CFX_GlyphCache> glyph_cache_;
   std::unique_ptr<CFX_SubstFont> subst_font_;
-  DataVector<uint8_t> font_data_allocation_;
-  pdfium::raw_span<uint8_t> font_data_;
+  pdfium::raw_span<const uint8_t> font_data_;
   FontType font_type_ = FontType::kUnknown;
   uint64_t object_tag_ = 0;
   bool vertical_ = false;

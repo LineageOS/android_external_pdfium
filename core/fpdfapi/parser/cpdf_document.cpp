@@ -11,6 +11,7 @@
 #include <optional>
 #include <utility>
 
+#include "constants/catalog.h"
 #include "core/fpdfapi/parser/cpdf_array.h"
 #include "core/fpdfapi/parser/cpdf_dictionary.h"
 #include "core/fpdfapi/parser/cpdf_linearized_header.h"
@@ -23,7 +24,7 @@
 #include "core/fpdfapi/parser/cpdf_stream.h"
 #include "core/fpdfapi/parser/cpdf_stream_acc.h"
 #include "core/fpdfapi/parser/fpdf_parser_utility.h"
-#include "core/fxcodec/jbig2/JBig2_DocumentContext.h"
+#include "core/fxcodec/jbig2/jbig2_document_context.h"
 #include "core/fxcrt/check.h"
 #include "core/fxcrt/check_op.h"
 #include "core/fxcrt/containers/contains.h"
@@ -250,7 +251,7 @@ void CPDF_Document::LoadPages() {
 
   uint32_t first_page_num = linearized_header->GetFirstPageNo();
   uint32_t page_count = linearized_header->GetPageCount();
-  DCHECK(first_page_num < page_count);
+  DCHECK_LT(first_page_num, page_count);
   page_list_.resize(page_count);
   page_list_[first_page_num] = objnum;
 }
@@ -262,11 +263,14 @@ RetainPtr<CPDF_Dictionary> CPDF_Document::TraversePDFPages(int iPage,
     return nullptr;
   }
 
-  RetainPtr<CPDF_Dictionary> pPages = tree_traversal_[level].first;
+  RetainPtr<CPDF_Dictionary> pPages = tree_traversal_[level].pages_dict;
   RetainPtr<CPDF_Array> pKidList = pPages->GetMutableArrayFor("Kids");
   if (!pKidList) {
     tree_traversal_.pop_back();
     if (*nPagesToGo != 1) {
+      return nullptr;
+    }
+    if (GetNodeType(pPages) == NodeType::kBranch) {
       return nullptr;
     }
     page_list_[iPage] = pPages->GetObjNum();
@@ -278,7 +282,8 @@ RetainPtr<CPDF_Dictionary> CPDF_Document::TraversePDFPages(int iPage,
     return nullptr;
   }
   RetainPtr<CPDF_Dictionary> page;
-  for (size_t i = tree_traversal_[level].second; i < pKidList->size(); i++) {
+  for (size_t i = tree_traversal_[level].child_index; i < pKidList->size();
+       i++) {
     if (*nPagesToGo == 0) {
       break;
     }
@@ -286,17 +291,17 @@ RetainPtr<CPDF_Dictionary> CPDF_Document::TraversePDFPages(int iPage,
     RetainPtr<CPDF_Dictionary> pKid = pKidList->GetMutableDictAt(i);
     if (!pKid) {
       (*nPagesToGo)--;
-      tree_traversal_[level].second++;
+      tree_traversal_[level].child_index++;
       continue;
     }
     if (pKid == pPages) {
-      tree_traversal_[level].second++;
+      tree_traversal_[level].child_index++;
       continue;
     }
     if (!pKid->KeyExist("Kids")) {
       page_list_[iPage - (*nPagesToGo) + 1] = pKid->GetObjNum();
       (*nPagesToGo)--;
-      tree_traversal_[level].second++;
+      tree_traversal_[level].child_index++;
       if (*nPagesToGo == 0) {
         page = std::move(pKid);
         break;
@@ -304,14 +309,14 @@ RetainPtr<CPDF_Dictionary> CPDF_Document::TraversePDFPages(int iPage,
     } else {
       // If the vector has size level+1, the child is not in yet
       if (tree_traversal_.size() == level + 1) {
-        tree_traversal_.emplace_back(std::move(pKid), 0);
+        tree_traversal_.emplace_back(std::move(pKid));
       }
       // Now tree_traversal_[level+1] should exist and be equal to pKid.
       RetainPtr<CPDF_Dictionary> pPageKid =
           TraversePDFPages(iPage, nPagesToGo, level + 1);
       // Check if child was completely processed, i.e. it popped itself out
       if (tree_traversal_.size() == level + 1) {
-        tree_traversal_[level].second++;
+        tree_traversal_[level].child_index++;
       }
       // If child did not finish, no pages to go, or max level reached, end
       if (tree_traversal_.size() != level + 1 || *nPagesToGo == 0 ||
@@ -321,7 +326,7 @@ RetainPtr<CPDF_Dictionary> CPDF_Document::TraversePDFPages(int iPage,
       }
     }
   }
-  if (tree_traversal_[level].second == pKidList->size()) {
+  if (tree_traversal_[level].child_index == pKidList->size()) {
     tree_traversal_.pop_back();
   }
   return page;
@@ -347,7 +352,7 @@ CPDF_Parser::Error CPDF_Document::HandleLoadResult(CPDF_Parser::Error error) {
 
 RetainPtr<const CPDF_Dictionary> CPDF_Document::GetPagesDict() const {
   const CPDF_Dictionary* pRoot = GetRoot();
-  return pRoot ? pRoot->GetDictFor("Pages") : nullptr;
+  return pRoot ? pRoot->GetDictFor(pdfium::catalog::kPages) : nullptr;
 }
 
 RetainPtr<CPDF_Dictionary> CPDF_Document::GetMutablePagesDict() {
@@ -380,7 +385,7 @@ RetainPtr<const CPDF_Dictionary> CPDF_Document::GetPageDictionary(int iPage) {
 
   if (tree_traversal_.empty()) {
     ResetTraversal();
-    tree_traversal_.emplace_back(std::move(pPages), 0);
+    tree_traversal_.emplace_back(std::move(pPages));
   }
   int nPagesToGo = iPage - next_page_to_traverse_ + 1;
   RetainPtr<CPDF_Dictionary> pPage = TraversePDFPages(iPage, &nPagesToGo, 0);
@@ -477,8 +482,8 @@ RetainPtr<CPDF_StreamAcc> CPDF_Document::GetFontFileStreamAcc(
 }
 
 void CPDF_Document::MaybePurgeFontFileStreamAcc(
-    RetainPtr<CPDF_StreamAcc>&& pStreamAcc) {
-  doc_page_->MaybePurgeFontFileStreamAcc(std::move(pStreamAcc));
+    RetainPtr<CPDF_StreamAcc>&& stream_acc) {
+  doc_page_->MaybePurgeFontFileStreamAcc(std::move(stream_acc));
 }
 
 void CPDF_Document::MaybePurgeImage(uint32_t objnum) {
@@ -495,7 +500,8 @@ void CPDF_Document::CreateNewDoc() {
   pPages->SetNewFor<CPDF_Name>("Type", "Pages");
   pPages->SetNewFor<CPDF_Number>("Count", 0);
   pPages->SetNewFor<CPDF_Array>("Kids");
-  root_dict_->SetNewFor<CPDF_Reference>("Pages", this, pPages->GetObjNum());
+  root_dict_->SetNewFor<CPDF_Reference>(pdfium::catalog::kPages, this,
+                                        pPages->GetObjNum());
   info_dict_ = NewIndirect<CPDF_Dictionary>();
 }
 
@@ -571,7 +577,8 @@ bool CPDF_Document::InsertNewPage(int iPage,
     return false;
   }
 
-  RetainPtr<CPDF_Dictionary> pPages = pRoot->GetMutableDictFor("Pages");
+  RetainPtr<CPDF_Dictionary> pPages =
+      pRoot->GetMutableDictFor(pdfium::catalog::kPages);
   if (!pPages) {
     return false;
   }
@@ -697,8 +704,8 @@ bool CPDF_Document::MovePages(pdfium::span<const int> page_indices,
 
   // Check for if XFA is enabled.
   Extension* extension = GetExtension();
-  if (extension && extension->ContainsExtensionForm()) {
-    // Don't manipulate XFA PDFs.
+  if (extension && extension->ContainsExtensionFullForm()) {
+    // Don't manipulate XFA-full PDFs.
     return false;
   }
 
@@ -748,6 +755,10 @@ bool CPDF_Document::MovePages(pdfium::span<const int> page_indices,
     }
   }
 
+  if (extension) {
+    extension->PagesInserted(dest_page_index, pages_to_move.size());
+  }
+
   return true;
 }
 
@@ -762,6 +773,17 @@ CPDF_Document::StockFontClearer::StockFontClearer(
 CPDF_Document::StockFontClearer::~StockFontClearer() {
   page_data_->ClearStockFont();
 }
+
+CPDF_Document::PageTreeData::PageTreeData(RetainPtr<CPDF_Dictionary> dict)
+    : pages_dict(std::move(dict)) {}
+
+CPDF_Document::PageTreeData::PageTreeData(PageTreeData&& that) noexcept =
+    default;
+
+CPDF_Document::PageTreeData& CPDF_Document::PageTreeData::operator=(
+    PageTreeData&& that) noexcept = default;
+
+CPDF_Document::PageTreeData::~PageTreeData() = default;
 
 CPDF_Document::PageDataIface::PageDataIface() = default;
 

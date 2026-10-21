@@ -9,6 +9,7 @@
 #include <utility>
 
 #include "build/build_config.h"
+#include "constants/catalog.h"
 #include "constants/form_fields.h"
 #include "constants/stream_dict_common.h"
 #include "core/fpdfapi/page/cpdf_page.h"
@@ -22,7 +23,6 @@
 #include "core/fpdfdoc/cpdf_metadata.h"
 #include "core/fxcrt/check.h"
 #include "core/fxcrt/compiler_specific.h"
-#include "core/fxcrt/fx_memcpy_wrappers.h"
 #include "core/fxcrt/fx_safe_types.h"
 #include "core/fxcrt/numerics/safe_conversions.h"
 #include "core/fxcrt/span_util.h"
@@ -32,7 +32,7 @@
 #include "fpdfsdk/cpdfsdk_formfillenvironment.h"
 
 #if defined(PDF_USE_SKIA)
-#include "core/fxge/cfx_defaultrenderdevice.h"
+#include "core/fxge/cfx_gemodule.h"
 #endif
 
 namespace {
@@ -62,7 +62,8 @@ bool DocHasXFA(const CPDF_Document* doc) {
     return false;
   }
 
-  RetainPtr<const CPDF_Dictionary> form = root->GetDictFor("AcroForm");
+  RetainPtr<const CPDF_Dictionary> form =
+      root->GetDictFor(pdfium::catalog::kAcroForm);
   return form && form->GetArrayFor("XFA");
 }
 
@@ -235,9 +236,8 @@ FXDIB_Format FXDIBFormatFromFPDFFormat(int format) {
       return FXDIB_Format::kBgra;
 #if defined(PDF_USE_SKIA)
     case FPDFBitmap_BGRA_Premul:
-      return CFX_DefaultRenderDevice::UseSkiaRenderer()
-                 ? FXDIB_Format::kBgraPremul
-                 : FXDIB_Format::kInvalid;
+      return CFX_GEModule::Get()->UseSkiaRenderer() ? FXDIB_Format::kBgraPremul
+                                                    : FXDIB_Format::kInvalid;
 #endif
     default:
       return FXDIB_Format::kInvalid;
@@ -247,7 +247,7 @@ FXDIB_Format FXDIBFormatFromFPDFFormat(int format) {
 void ValidateBitmapPremultiplyState(CFX_DIBitmap* bitmap) {
 #if defined(PDF_USE_SKIA)
   const bool should_be_premultiplied =
-      CFX_DefaultRenderDevice::UseSkiaRenderer() &&
+      CFX_GEModule::Get()->UseSkiaRenderer() &&
       bitmap->GetFormat() == FXDIB_Format::kBgraPremul;
   CHECK_EQ(should_be_premultiplied, bitmap->IsPremultiplied());
 #else
@@ -259,12 +259,6 @@ CPDFSDK_InteractiveForm* FormHandleToInteractiveForm(FPDF_FORMHANDLE hHandle) {
   CPDFSDK_FormFillEnvironment* pFormFillEnv =
       CPDFSDKFormFillEnvironmentFromFPDFFormHandle(hHandle);
   return pFormFillEnv ? pFormFillEnv->GetInteractiveForm() : nullptr;
-}
-
-ByteString ByteStringFromFPDFWideString(FPDF_WIDESTRING wide_string) {
-  // SAFETY: caller ensures `wide_string` is NUL-terminated and enforced
-  // by UNSAFE_BUFFER_USAGE in header file.
-  return UNSAFE_BUFFERS(WideStringFromFPDFWideString(wide_string).ToUTF8());
 }
 
 WideString WideStringFromFPDFWideString(FPDF_WIDESTRING wide_string) {
@@ -426,7 +420,8 @@ void ReportUnsupportedFeatures(const CPDF_Document* doc) {
     RaiseUnsupportedError(FPDF_UNSP_DOC_PORTABLECOLLECTION);
   }
 
-  RetainPtr<const CPDF_Dictionary> pNameDict = pRootDict->GetDictFor("Names");
+  RetainPtr<const CPDF_Dictionary> pNameDict =
+      pRootDict->GetDictFor(pdfium::catalog::kNames);
   if (pNameDict) {
     if (pNameDict->KeyExist("EmbeddedFiles")) {
       RaiseUnsupportedError(FPDF_UNSP_DOC_ATTACHMENT);
@@ -556,23 +551,18 @@ std::vector<uint32_t> ParsePageRangeString(const ByteString& bsPageRange,
   for (const auto& entry : fxcrt::Split(bsStrippedPageRange, ',')) {
     std::vector<ByteString> args = fxcrt::Split(entry, '-');
     if (args.size() == 1) {
-      // SAFETY: ByteStrings are always NUL-terminated.
-      uint32_t page_num =
-          pdfium::checked_cast<uint32_t>(UNSAFE_BUFFERS(atoi(args[0].c_str())));
+      uint32_t page_num = pdfium::checked_cast<uint32_t>(atoi(args[0].c_str()));
       if (page_num == 0 || page_num > nCount) {
         return std::vector<uint32_t>();
       }
       results.push_back(page_num - 1);
     } else if (args.size() == 2) {
-      // SAFETY: ByteStrings are always NUL-terminated.
       uint32_t first_num =
-          pdfium::checked_cast<uint32_t>(UNSAFE_BUFFERS(atoi(args[0].c_str())));
+          pdfium::checked_cast<uint32_t>(atoi(args[0].c_str()));
       if (first_num == 0) {
         return std::vector<uint32_t>();
       }
-      // SAFETY: ByteStrings are always NUL-terminated.
-      uint32_t last_num =
-          pdfium::checked_cast<uint32_t>(UNSAFE_BUFFERS(atoi(args[1].c_str())));
+      uint32_t last_num = pdfium::checked_cast<uint32_t>(atoi(args[1].c_str()));
       if (last_num == 0 || first_num > last_num || last_num > nCount) {
         return std::vector<uint32_t>();
       }

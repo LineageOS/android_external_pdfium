@@ -47,7 +47,7 @@
 CJS_Runtime::CJS_Runtime(CPDFSDK_FormFillEnvironment* pFormFillEnv)
     : form_fill_env_(pFormFillEnv) {
   v8::Isolate* pIsolate = nullptr;
-  IPDF_JSPLATFORM* pPlatform = form_fill_env_->GetFormFillInfo()->m_pJsPlatform;
+  IPDF_JSPLATFORM* pPlatform = form_fill_env_->GetJSPlatform();
   if (pPlatform->version <= 2) {
     // Backwards compatibility - JS now initialized earlier in more modern
     // JSPLATFORM versions.
@@ -68,7 +68,7 @@ CJS_Runtime::CJS_Runtime(CPDFSDK_FormFillEnvironment* pFormFillEnv)
     DefineJSObjects();
   }
 
-  ScopedEventContext pContext(this);
+  ScopedEventContext context(this);
   InitializeEngine();
   SetFormFillEnvToDocument();
 }
@@ -133,8 +133,8 @@ IJS_EventContext* CJS_Runtime::NewEventContext() {
   return event_context_array_.back().get();
 }
 
-void CJS_Runtime::ReleaseEventContext(IJS_EventContext* pContext) {
-  DCHECK_EQ(pContext, event_context_array_.back().get());
+void CJS_Runtime::ReleaseEventContext(IJS_EventContext* context) {
+  DCHECK_EQ(context, event_context_array_.back().get());
   event_context_array_.pop_back();
 }
 
@@ -158,7 +158,7 @@ void CJS_Runtime::SetFormFillEnvToDocument() {
     return;
   }
 
-  auto pJSDocument = JSGetObject<CJS_Document>(GetIsolate(), pThis);
+  auto pJSDocument = JSGetObject<CJS_Document>(pThis);
   if (!pJSDocument) {
     return;
   }

@@ -7,6 +7,7 @@
 #include "public/fpdf_edit.h"
 
 #include <algorithm>
+#include <cstdlib>
 #include <memory>
 #include <utility>
 #include <vector>
@@ -27,7 +28,6 @@
 #include "core/fpdfapi/parser/cpdf_array.h"
 #include "core/fpdfapi/parser/cpdf_dictionary.h"
 #include "core/fpdfapi/parser/cpdf_document.h"
-#include "core/fpdfapi/parser/cpdf_name.h"
 #include "core/fpdfapi/parser/cpdf_number.h"
 #include "core/fpdfapi/parser/cpdf_string.h"
 #include "core/fpdfapi/render/cpdf_docrenderdata.h"
@@ -35,12 +35,13 @@
 #include "core/fpdfdoc/cpdf_annotlist.h"
 #include "core/fxcrt/compiler_specific.h"
 #include "core/fxcrt/fx_extension.h"
-#include "core/fxcrt/fx_memcpy_wrappers.h"
 #include "core/fxcrt/notreached.h"
 #include "core/fxcrt/numerics/safe_conversions.h"
+#include "core/fxcrt/retain_ptr.h"
 #include "core/fxcrt/span.h"
 #include "core/fxcrt/span_util.h"
 #include "core/fxcrt/stl_util.h"
+#include "core/fxcrt/unowned_ptr.h"
 #include "fpdfsdk/cpdfsdk_helpers.h"
 #include "public/fpdf_formfill.h"
 
@@ -67,19 +68,8 @@ static_assert(FPDF_PAGEOBJ_FORM ==
                   static_cast<int>(CPDF_PageObject::Type::kForm),
               "FPDF_PAGEOBJ_FORM/CPDF_PageObject::FORM mismatch");
 
-bool IsPageObject(CPDF_Page* pPage) {
-  if (!pPage) {
-    return false;
-  }
-
-  RetainPtr<const CPDF_Dictionary> pFormDict = pPage->GetDict();
-  if (!pFormDict->KeyExist(pdfium::page_object::kType)) {
-    return false;
-  }
-
-  RetainPtr<const CPDF_Name> pName =
-      ToName(pFormDict->GetObjectFor(pdfium::page_object::kType)->GetDirect());
-  return pName && pName->GetString() == "Page";
+bool IsPageObject(CPDF_Page* page) {
+  return page && CPDF_Page::IsValidPageDict(page->GetDict());
 }
 
 void CalcBoundingBox(CPDF_PageObject* pPageObj) {
@@ -155,6 +145,54 @@ const CPDF_PageObjectHolder* CPDFPageObjHolderFromFPDFFormObject(
   return pFormObject ? pFormObject->form() : nullptr;
 }
 
+RetainPtr<const CPDF_Object> GetParamObject(void* out_value,
+                                            FPDF_PAGEOBJECTMARK mark,
+                                            FPDF_BYTESTRING key) {
+  if (!out_value) {
+    return nullptr;
+  }
+
+  RetainPtr<const CPDF_Dictionary> params = GetMarkParamDict(mark);
+  return params ? params->GetObjectFor(key) : nullptr;
+}
+
+struct ParamsAndObject {
+  RetainPtr<CPDF_Dictionary> params;
+  UnownedPtr<CPDF_PageObject> page_obj;
+};
+
+ParamsAndObject SetParamValueHelper(FPDF_DOCUMENT document,
+                                    FPDF_PAGEOBJECT page_object,
+                                    FPDF_PAGEOBJECTMARK mark) {
+  CPDF_PageObject* page_obj = CPDFPageObjectFromFPDFPageObject(page_object);
+  if (!page_obj || !PageObjectContainsMark(page_obj, mark)) {
+    return {nullptr, nullptr};
+  }
+  RetainPtr<CPDF_Dictionary> params = GetOrCreateMarkParamsDict(document, mark);
+  return {params, page_obj};
+}
+
+ByteString FormatPDFDate(time_t current_time, const tm& local_time) {
+  ByteString date = ByteString::Format(
+      "D:%04d%02d%02d%02d%02d%02d", local_time.tm_year + 1900,
+      local_time.tm_mon + 1, local_time.tm_mday, local_time.tm_hour,
+      local_time.tm_min, local_time.tm_sec);
+
+  tm* utc_time = gmtime(&current_time);
+  if (!utc_time) {
+    return date;
+  }
+
+  constexpr int kMinutesPerHour = 60;
+  const int offset_minutes =
+      FXSYS_TimeZoneOffsetInMinutes(local_time, *utc_time);
+  const int abs_offset_minutes = std::abs(offset_minutes);
+  date += ByteString::Format("%c%02d'%02d'", offset_minutes < 0 ? '-' : '+',
+                             abs_offset_minutes / kMinutesPerHour,
+                             abs_offset_minutes % kMinutesPerHour);
+  return date;
+}
+
 }  // namespace
 
 FPDF_EXPORT FPDF_DOCUMENT FPDF_CALLCONV FPDF_CreateNewDocument() {
@@ -169,9 +207,7 @@ FPDF_EXPORT FPDF_DOCUMENT FPDF_CALLCONV FPDF_CreateNewDocument() {
     if (FXSYS_time(&currentTime) != -1) {
       tm* pTM = FXSYS_localtime(&currentTime);
       if (pTM) {
-        DateStr = ByteString::Format(
-            "D:%04d%02d%02d%02d%02d%02d", pTM->tm_year + 1900, pTM->tm_mon + 1,
-            pTM->tm_mday, pTM->tm_hour, pTM->tm_min, pTM->tm_sec);
+        DateStr = FormatPDFDate(currentTime, *pTM);
       }
     }
   }
@@ -228,25 +264,25 @@ FPDF_EXPORT FPDF_PAGE FPDF_CALLCONV FPDFPage_New(FPDF_DOCUMENT document,
   }
 
   page_index = std::clamp(page_index, 0, doc->GetPageCount());
-  RetainPtr<CPDF_Dictionary> pPageDict(doc->CreateNewPage(page_index));
-  if (!pPageDict) {
+  RetainPtr<CPDF_Dictionary> page_dict(doc->CreateNewPage(page_index));
+  if (!page_dict) {
     return nullptr;
   }
 
-  pPageDict->SetRectFor(pdfium::page_object::kMediaBox,
+  page_dict->SetRectFor(pdfium::page_object::kMediaBox,
                         CFX_FloatRect(0, 0, width, height));
-  pPageDict->SetNewFor<CPDF_Number>(pdfium::page_object::kRotate, 0);
-  pPageDict->SetNewFor<CPDF_Dictionary>(pdfium::page_object::kResources);
+  page_dict->SetNewFor<CPDF_Number>(pdfium::page_object::kRotate, 0);
+  page_dict->SetNewFor<CPDF_Dictionary>(pdfium::page_object::kResources);
 
 #ifdef PDF_ENABLE_XFA
   if (doc->GetExtension()) {
-    auto pXFAPage = pdfium::MakeRetain<CPDFXFA_Page>(doc, page_index);
-    pXFAPage->LoadPDFPageFromDict(pPageDict);
-    return FPDFPageFromIPDFPage(pXFAPage.Leak());  // Caller takes ownership.
+    auto xfa_page = pdfium::MakeRetain<CPDFXFA_Page>(doc, page_index);
+    CHECK(xfa_page->LoadPDFPageFromDict(std::move(page_dict)));
+    return FPDFPageFromIPDFPage(xfa_page.Leak());  // Caller takes ownership.
   }
 #endif  // PDF_ENABLE_XFA
 
-  auto pPage = pdfium::MakeRetain<CPDF_Page>(doc, pPageDict);
+  auto pPage = pdfium::MakeRetain<CPDF_Page>(doc, std::move(page_dict));
   pPage->AddPageImageCache();
   pPage->ParseContent();
 
@@ -258,22 +294,23 @@ FPDF_EXPORT int FPDF_CALLCONV FPDFPage_GetRotation(FPDF_PAGE page) {
   return IsPageObject(pPage) ? pPage->GetPageRotation() : -1;
 }
 
-FPDF_EXPORT void FPDF_CALLCONV
+FPDF_EXPORT FPDF_BOOL FPDF_CALLCONV
 FPDFPage_InsertObject(FPDF_PAGE page, FPDF_PAGEOBJECT page_object) {
   CPDF_PageObject* pPageObj = CPDFPageObjectFromFPDFPageObject(page_object);
   if (!pPageObj) {
-    return;
+    return false;
   }
 
   std::unique_ptr<CPDF_PageObject> pPageObjHolder(pPageObj);
   CPDF_Page* pPage = CPDFPageFromFPDFPage(page);
   if (!IsPageObject(pPage)) {
-    return;
+    return false;
   }
 
   pPageObj->SetDirty(true);
   pPage->AppendPageObject(std::move(pPageObjHolder));
   CalcBoundingBox(pPageObj);
+  return true;
 }
 
 FPDF_EXPORT FPDF_BOOL FPDF_CALLCONV
@@ -377,6 +414,22 @@ FPDFPageObj_GetMark(FPDF_PAGEOBJECT page_object, unsigned long index) {
   }
 
   return FPDFPageObjectMarkFromCPDFContentMarkItem(pMarks->GetItem(index));
+}
+
+FPDF_EXPORT FPDF_BOOL FPDF_CALLCONV
+FPDFPageObj_AddExistingMark(FPDF_PAGEOBJECT page_object,
+                            FPDF_PAGEOBJECTMARK mark) {
+  CPDF_PageObject* page = CPDFPageObjectFromFPDFPageObject(page_object);
+  CPDF_ContentMarkItem* mark_item =
+      CPDFContentMarkItemFromFPDFPageObjectMark(mark);
+  if (!page || !mark_item) {
+    return false;
+  }
+
+  CPDF_ContentMarks* marks = page->GetContentMarks();
+  marks->AddExistingMark(pdfium::WrapRetain(mark_item));
+  page->SetDirty(true);
+  return true;
 }
 
 FPDF_EXPORT FPDF_PAGEOBJECTMARK FPDF_CALLCONV
@@ -486,16 +539,7 @@ FPDF_EXPORT FPDF_BOOL FPDF_CALLCONV
 FPDFPageObjMark_GetParamIntValue(FPDF_PAGEOBJECTMARK mark,
                                  FPDF_BYTESTRING key,
                                  int* out_value) {
-  if (!out_value) {
-    return false;
-  }
-
-  RetainPtr<const CPDF_Dictionary> pParams = GetMarkParamDict(mark);
-  if (!pParams) {
-    return false;
-  }
-
-  RetainPtr<const CPDF_Object> pObj = pParams->GetObjectFor(key);
+  RetainPtr<const CPDF_Object> pObj = GetParamObject(out_value, mark, key);
   if (!pObj || !pObj->IsNumber()) {
     return false;
   }
@@ -505,21 +549,25 @@ FPDFPageObjMark_GetParamIntValue(FPDF_PAGEOBJECTMARK mark,
 }
 
 FPDF_EXPORT FPDF_BOOL FPDF_CALLCONV
+FPDFPageObjMark_GetParamFloatValue(FPDF_PAGEOBJECTMARK mark,
+                                   FPDF_BYTESTRING key,
+                                   float* out_value) {
+  RetainPtr<const CPDF_Object> pObj = GetParamObject(out_value, mark, key);
+  if (!pObj || !pObj->IsNumber()) {
+    return false;
+  }
+
+  *out_value = pObj->GetNumber();
+  return true;
+}
+
+FPDF_EXPORT FPDF_BOOL FPDF_CALLCONV
 FPDFPageObjMark_GetParamStringValue(FPDF_PAGEOBJECTMARK mark,
                                     FPDF_BYTESTRING key,
                                     FPDF_WCHAR* buffer,
                                     unsigned long buflen,
                                     unsigned long* out_buflen) {
-  if (!out_buflen) {
-    return false;
-  }
-
-  RetainPtr<const CPDF_Dictionary> pParams = GetMarkParamDict(mark);
-  if (!pParams) {
-    return false;
-  }
-
-  RetainPtr<const CPDF_Object> pObj = pParams->GetObjectFor(key);
+  RetainPtr<const CPDF_Object> pObj = GetParamObject(out_buflen, mark, key);
   if (!pObj || !pObj->IsString()) {
     return false;
   }
@@ -537,16 +585,7 @@ FPDFPageObjMark_GetParamBlobValue(FPDF_PAGEOBJECTMARK mark,
                                   unsigned char* buffer,
                                   unsigned long buflen,
                                   unsigned long* out_buflen) {
-  if (!out_buflen) {
-    return false;
-  }
-
-  RetainPtr<const CPDF_Dictionary> pParams = GetMarkParamDict(mark);
-  if (!pParams) {
-    return false;
-  }
-
-  RetainPtr<const CPDF_Object> pObj = pParams->GetObjectFor(key);
+  RetainPtr<const CPDF_Object> pObj = GetParamObject(out_buflen, mark, key);
   if (!pObj || !pObj->IsString()) {
     return false;
   }
@@ -597,19 +636,29 @@ FPDFPageObjMark_SetIntParam(FPDF_DOCUMENT document,
                             FPDF_PAGEOBJECTMARK mark,
                             FPDF_BYTESTRING key,
                             int value) {
-  CPDF_PageObject* pPageObj = CPDFPageObjectFromFPDFPageObject(page_object);
-  if (!pPageObj || !PageObjectContainsMark(pPageObj, mark)) {
+  ParamsAndObject params_and_obj =
+      SetParamValueHelper(document, page_object, mark);
+  if (!params_and_obj.params || !params_and_obj.page_obj) {
     return false;
   }
+  params_and_obj.params->SetNewFor<CPDF_Number>(key, value);
+  params_and_obj.page_obj->SetDirty(true);
+  return true;
+}
 
-  RetainPtr<CPDF_Dictionary> pParams =
-      GetOrCreateMarkParamsDict(document, mark);
-  if (!pParams) {
+FPDF_EXPORT FPDF_BOOL FPDF_CALLCONV
+FPDFPageObjMark_SetFloatParam(FPDF_DOCUMENT document,
+                              FPDF_PAGEOBJECT page_object,
+                              FPDF_PAGEOBJECTMARK mark,
+                              FPDF_BYTESTRING key,
+                              float value) {
+  ParamsAndObject params_and_obj =
+      SetParamValueHelper(document, page_object, mark);
+  if (!params_and_obj.params || !params_and_obj.page_obj) {
     return false;
   }
-
-  pParams->SetNewFor<CPDF_Number>(key, value);
-  pPageObj->SetDirty(true);
+  params_and_obj.params->SetNewFor<CPDF_Number>(key, value);
+  params_and_obj.page_obj->SetDirty(true);
   return true;
 }
 
@@ -619,19 +668,13 @@ FPDFPageObjMark_SetStringParam(FPDF_DOCUMENT document,
                                FPDF_PAGEOBJECTMARK mark,
                                FPDF_BYTESTRING key,
                                FPDF_BYTESTRING value) {
-  CPDF_PageObject* pPageObj = CPDFPageObjectFromFPDFPageObject(page_object);
-  if (!pPageObj || !PageObjectContainsMark(pPageObj, mark)) {
+  ParamsAndObject params_and_obj =
+      SetParamValueHelper(document, page_object, mark);
+  if (!params_and_obj.params || !params_and_obj.page_obj) {
     return false;
   }
-
-  RetainPtr<CPDF_Dictionary> pParams =
-      GetOrCreateMarkParamsDict(document, mark);
-  if (!pParams) {
-    return false;
-  }
-
-  pParams->SetNewFor<CPDF_String>(key, value);
-  pPageObj->SetDirty(true);
+  params_and_obj.params->SetNewFor<CPDF_String>(key, value);
+  params_and_obj.page_obj->SetDirty(true);
   return true;
 }
 
@@ -642,26 +685,17 @@ FPDFPageObjMark_SetBlobParam(FPDF_DOCUMENT document,
                              FPDF_BYTESTRING key,
                              const unsigned char* value,
                              unsigned long value_len) {
-  if (!value && value_len > 0) {
-    return false;
-  }
-
-  CPDF_PageObject* pPageObj = CPDFPageObjectFromFPDFPageObject(page_object);
-  if (!pPageObj || !PageObjectContainsMark(pPageObj, mark)) {
-    return false;
-  }
-
-  RetainPtr<CPDF_Dictionary> pParams =
-      GetOrCreateMarkParamsDict(document, mark);
-  if (!pParams) {
+  ParamsAndObject params_and_obj =
+      SetParamValueHelper(document, page_object, mark);
+  if (!params_and_obj.params || !params_and_obj.page_obj) {
     return false;
   }
 
   // SAFETY: required from caller.
-  pParams->SetNewFor<CPDF_String>(
+  params_and_obj.params->SetNewFor<CPDF_String>(
       key, UNSAFE_BUFFERS(pdfium::span(value, value_len)),
       CPDF_String::DataType::kIsHex);
-  pPageObj->SetDirty(true);
+  params_and_obj.page_obj->SetDirty(true);
   return true;
 }
 
@@ -955,7 +989,7 @@ FPDFPageObj_GetRotatedBounds(FPDF_PAGEOBJECT page_object,
       matrix = cpage_object->AsImage()->matrix();
       break;
     default:
-      // TODO(crbug.com/pdfium/1840): Support more object types.
+      // TODO(crbug.com/42270854): Support more object types.
       return false;
   }
 
