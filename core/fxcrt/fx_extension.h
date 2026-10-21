@@ -11,7 +11,8 @@
 #include <math.h>
 #include <time.h>
 #include <wctype.h>
-
+#include "build/build_config.h"
+#include "core/fxcrt/compiler_specific.h"
 #include "core/fxcrt/span.h"
 #include "core/fxcrt/widestring.h"
 
@@ -20,27 +21,47 @@
 #else
 #include "third_party/icu/source/common/unicode/uchar.h"
 #endif
-
 #define FX_INVALID_OFFSET static_cast<uint32_t>(-1)
-
 #define FX_IsOdd(a) ((a) & 1)
-
-float FXSYS_wcstof(WideStringView pwsStr, size_t* pUsedLen);
-
+float FXSYS_wcstof(WideStringView pwsStr, size_t *pUsedLen);
+// PRECONDITIONS: `dstStr` and `srcStr` must point to `count` valid wchars.
+UNSAFE_BUFFER_USAGE wchar_t *FXSYS_wcsncpy(wchar_t *dstStr,
+                                           const wchar_t *srcStr,
+                                           size_t count);
 inline bool FXSYS_iswlower(int32_t c) {
-  return u_islower(c);
+#ifndef ANDROID_R_COMPATIBLE
+  if (__builtin_available(android 31, *)) return u_islower(c);
+    else return iswlower(c);
+#else
+  return iswlower(c);
+#endif
 }
 
 inline bool FXSYS_iswupper(int32_t c) {
-  return u_isupper(c);
+#ifndef ANDROID_R_COMPATIBLE
+  if (__builtin_available(android 31, *)) return u_isupper(c);
+    else return iswupper(c);
+#else
+  return iswupper(c);
+#endif
 }
 
 inline int32_t FXSYS_towlower(wchar_t c) {
-  return u_tolower(c);
+#ifndef ANDROID_R_COMPATIBLE
+  if (__builtin_available(android 31, *)) return u_tolower(c);
+    else return towlower(c);
+#else
+  return towlower(c);
+#endif
 }
 
 inline int32_t FXSYS_towupper(wchar_t c) {
-  return u_toupper(c);
+#ifndef ANDROID_R_COMPATIBLE
+  if (__builtin_available(android 31, *)) return u_toupper(c);
+    else return towupper(c);
+#else
+  return towupper(c);
+#endif
 }
 
 inline constexpr bool FXSYS_IsLowerASCII(int32_t c) {
@@ -60,15 +81,30 @@ inline constexpr char FXSYS_ToUpperASCII(char c) {
 }
 
 inline bool FXSYS_iswalpha(wchar_t c) {
-  return u_isalpha(c);
+#ifndef ANDROID_R_COMPATIBLE
+  if (__builtin_available(android 31, *)) return u_isalpha(c);
+    else return iswalpha(c);
+#else
+  return iswalpha(c);
+#endif
 }
 
 inline bool FXSYS_iswalnum(wchar_t c) {
-  return u_isalnum(c);
+#ifndef ANDROID_R_COMPATIBLE
+  if (__builtin_available(android 31, *)) return u_isalnum(c);
+    else return iswalnum(c);
+#else
+  return iswalnum(c);
+#endif
 }
 
 inline bool FXSYS_iswspace(wchar_t c) {
-  return u_isspace(c);
+#ifndef ANDROID_R_COMPATIBLE
+  if (__builtin_available(android 31, *)) return u_isspace(c);
+    else return iswspace(c);
+#else
+  return iswspace(c);
+#endif
 }
 
 inline constexpr bool FXSYS_IsOctalDigit(char c) {
