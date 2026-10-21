@@ -11,14 +11,18 @@
 #include "core/fxcrt/fx_safe_types.h"
 #include "core/fxcrt/ptr_util.h"
 
+#ifndef ANDROID_R_COMPATIBLE
 #if defined(USE_SYSTEM_ICUUC)
 #include <unicode/ubidi.h>
 #else
 #include "third_party/icu/source/common/unicode/ubidi.h"
 #endif
+#endif
 
 void CFX_BidiResolver::UBiDiDeleter::operator()(UBiDi* bidi) const {
+#ifndef ANDROID_R_COMPATIBLE
   ubidi_close(bidi);
+#endif
 }
 
 // static
@@ -28,15 +32,18 @@ std::unique_ptr<CFX_BidiResolver> CFX_BidiResolver::Create(
   // Private ctor
   auto resolver = pdfium::WrapUnique(
       new CFX_BidiResolver(std::move(utf16_text), direction));
+#ifndef ANDROID_R_COMPATIBLE
   if (!resolver->paragraph_bidi_) {
     return nullptr;
   }
+#endif
   return resolver;
 }
 
 CFX_BidiResolver::CFX_BidiResolver(std::u16string utf16_text,
                                    ParagraphDirection direction)
     : utf16_text_(std::move(utf16_text)) {
+#ifndef ANDROID_R_COMPATIBLE
   if (utf16_text_.empty()) {
     return;
   }
@@ -70,6 +77,7 @@ CFX_BidiResolver::CFX_BidiResolver(std::u16string utf16_text,
   }
 
   paragraph_bidi_ = std::move(bidi);
+#endif
 }
 
 CFX_BidiResolver::~CFX_BidiResolver() = default;
@@ -81,6 +89,7 @@ CFX_BidiResolver::GetVisualRunsForLine(int line_start, int line_length) const {
     return runs;
   }
 
+#ifndef ANDROID_R_COMPATIBLE
   UErrorCode status = U_ZERO_ERROR;
   ScopedUBiDi line_bidi(
       ubidi_openSized(line_length, /*maxRunCount=*/0, &status));
@@ -118,6 +127,7 @@ CFX_BidiResolver::GetVisualRunsForLine(int line_start, int line_length) const {
     // cannot overflow.
     runs.push_back({run_start + line_start, run_length, dir == UBIDI_RTL});
   }
+#endif
 
   return runs;
 }
