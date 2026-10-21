@@ -12,7 +12,6 @@
 #include "core/fxcrt/fx_coordinates.h"
 #include "core/fxcrt/unowned_ptr.h"
 
-class CFX_DefaultRenderDevice;
 class CFX_RenderDevice;
 class CPDF_PageObject;
 class CPDF_RenderContext;
@@ -23,18 +22,18 @@ class CPDF_ScaledRenderBuffer {
   CPDF_ScaledRenderBuffer(CFX_RenderDevice* device, const FX_RECT& rect);
   ~CPDF_ScaledRenderBuffer();
 
-  bool Initialize(CPDF_RenderContext* pContext,
+  bool Initialize(CPDF_RenderContext* context,
                   const CPDF_PageObject* pObj,
                   const CPDF_RenderOptions& options,
                   int max_dpi);
 
-  CFX_DefaultRenderDevice* GetDevice();
+  CFX_RenderDevice* GetDevice();
   const CFX_Matrix& GetMatrix() const { return matrix_; }
   void OutputToDevice();
 
  private:
   UnownedPtr<CFX_RenderDevice> const device_;
-  std::unique_ptr<CFX_DefaultRenderDevice> const bitmap_device_;
+  std::unique_ptr<CFX_RenderDevice> bitmap_device_;
   const FX_RECT rect_;
   CFX_Matrix matrix_;
 };

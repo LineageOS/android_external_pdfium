@@ -17,8 +17,9 @@
 
 #include "build/build_config.h"
 #include "core/fxcrt/byteorder.h"
-#include "core/fxcrt/cfx_read_only_vector_stream.h"
+#include "core/fxcrt/cfx_read_only_container_stream.h"
 #include "core/fxcrt/check.h"
+#include "core/fxcrt/check_op.h"
 #include "core/fxcrt/compiler_specific.h"
 #include "core/fxcrt/containers/contains.h"
 #include "core/fxcrt/data_vector.h"
@@ -27,9 +28,9 @@
 #include "core/fxcrt/fx_extension.h"
 #include "core/fxcrt/fx_memcpy_wrappers.h"
 #include "core/fxcrt/fx_system.h"
-#include "core/fxcrt/numerics/safe_conversions.h"
 #include "core/fxcrt/span.h"
 #include "core/fxcrt/stl_util.h"
+#include "core/fxge/cfx_cttnametable.h"
 #include "core/fxge/cfx_font.h"
 #include "core/fxge/cfx_fontmapper.h"
 #include "core/fxge/cfx_fontmgr.h"
@@ -44,24 +45,6 @@
 #endif
 
 namespace {
-
-bool VerifyUnicode(const RetainPtr<CFGAS_GEFont>& font, wchar_t wcUnicode) {
-  RetainPtr<CFX_Face> pFace = font->GetDevFont()->GetFace();
-  if (!pFace) {
-    return false;
-  }
-
-  CFX_Face::CharMap charmap = pFace->GetCurrentCharMap();
-  if (!pFace->SelectCharMap(fxge::FontEncoding::kUnicode)) {
-    return false;
-  }
-
-  if (pFace->GetCharIndex(wcUnicode) == 0) {
-    pFace->SetCharMap(charmap);
-    return false;
-  }
-  return true;
-}
 
 uint32_t ShortFormHash(FX_CodePage wCodePage,
                        uint32_t dwFontStyles,
@@ -205,18 +188,16 @@ int32_t CALLBACK GdiFontEnumProc(ENUMLOGFONTEX* lpelfe,
   static_assert(std::is_aggregate_v<decltype(font)>);
   font.uCharSet = FX_GetCharsetFromInt(lf.lfCharSet);
   font.dwFontStyles = GetGdiFontStyles(lf);
-  UNSAFE_TODO({
-    FXSYS_wcsncpy(font.wsFontFace, (const wchar_t*)lf.lfFaceName, 31);
-    font.wsFontFace[31] = 0;
-    FXSYS_memcpy(&font.FontSignature, &lpntme->ntmFontSig,
-                 sizeof(lpntme->ntmFontSig));
-  });
+  static_assert(sizeof(font.wsFontFace) == sizeof(lf.lfFaceName));
+  pdfium::span(font.wsFontFace).copy_from_nonoverlapping(lf.lfFaceName);
+  static_assert(sizeof(font.FontSignature) == sizeof(lpntme->ntmFontSig));
+  pdfium::byte_span_from_ref(font.FontSignature)
+      .copy_from_nonoverlapping(pdfium::byte_span_from_ref(lpntme->ntmFontSig));
   reinterpret_cast<std::deque<FX_FONTDESCRIPTOR>*>(lParam)->push_back(font);
   return 1;
 }
 
-std::deque<FX_FONTDESCRIPTOR> EnumGdiFonts(const wchar_t* pwsFaceName,
-                                           wchar_t wUnicode) {
+std::deque<FX_FONTDESCRIPTOR> EnumGdiFonts(WideStringView face_name) {
   std::deque<FX_FONTDESCRIPTOR> fonts;
   if (!pdfium::IsUser32AndGdi32Available()) {
     // Without GDI32 and User32, GetDC / EnumFontFamiliesExW / ReleaseDC all
@@ -227,22 +208,25 @@ std::deque<FX_FONTDESCRIPTOR> EnumGdiFonts(const wchar_t* pwsFaceName,
   LOGFONTW lfFind = {};  // Aggregate initialization.
   static_assert(std::is_aggregate_v<decltype(lfFind)>);
   lfFind.lfCharSet = DEFAULT_CHARSET;
-  if (pwsFaceName) {
-    UNSAFE_TODO({
-      FXSYS_wcsncpy(lfFind.lfFaceName, pwsFaceName, 31);
-      lfFind.lfFaceName[31] = 0;
-    });
+  if (!face_name.IsEmpty()) {
+    pdfium::span<wchar_t> dest_face_name_with_null(lfFind.lfFaceName);
+    pdfium::span<const wchar_t> src_face_name = face_name.span();
+    src_face_name = src_face_name.first(
+        std::min(dest_face_name_with_null.size() - 1, src_face_name.size()));
+    dest_face_name_with_null.copy_prefix_from(src_face_name);
+    dest_face_name_with_null[src_face_name.size() + 1] = 0;
   }
-  HDC hDC = ::GetDC(nullptr);
-  EnumFontFamiliesExW(hDC, (LPLOGFONTW)&lfFind, (FONTENUMPROCW)GdiFontEnumProc,
+  HDC hdc = ::GetDC(nullptr);
+  CHECK(hdc);
+  EnumFontFamiliesExW(hdc, (LPLOGFONTW)&lfFind, (FONTENUMPROCW)GdiFontEnumProc,
                       (LPARAM)&fonts, 0);
-  ::ReleaseDC(nullptr, hDC);
+  ::ReleaseDC(nullptr, hdc);
   return fonts;
 }
 
 }  // namespace
 
-CFGAS_FontMgr::CFGAS_FontMgr() : font_faces_(EnumGdiFonts(nullptr, 0xFEFF)) {}
+CFGAS_FontMgr::CFGAS_FontMgr() : font_faces_(EnumGdiFonts({})) {}
 
 CFGAS_FontMgr::~CFGAS_FontMgr() = default;
 
@@ -275,7 +259,7 @@ RetainPtr<CFGAS_GEFont> CFGAS_FontMgr::GetFontByUnicodeImpl(
   }
 
   font->SetLogicalFontStyle(dwFontStyles);
-  if (!VerifyUnicode(font, wUnicode)) {
+  if (!font->VerifyUnicode(wUnicode)) {
     failed_unicodes_set_.insert(wUnicode);
     return nullptr;
   }
@@ -311,8 +295,7 @@ const FX_FONTDESCRIPTOR* CFGAS_FontMgr::FindFont(const wchar_t* pszFontFamily,
   // Use a named object to store the returned value of EnumGdiFonts() instead
   // of using a temporary object. This can prevent use-after-free issues since
   // pDesc may point to one of std::deque object's elements.
-  std::deque<FX_FONTDESCRIPTOR> namedFonts =
-      EnumGdiFonts(pszFontFamily, wUnicode);
+  std::deque<FX_FONTDESCRIPTOR> namedFonts = EnumGdiFonts(pszFontFamily);
   params.pwsFamily = nullptr;
   pDesc = MatchDefaultFont(&params, namedFonts);
   if (!pDesc) {
@@ -412,118 +395,19 @@ uint16_t FX_GetUnicodeBit(wchar_t wcUnicode) {
   return x ? x->wBitField : FGAS_FONTUSB::kNoBitField;
 }
 
-uint16_t ReadUInt16FromSpanAtOffset(pdfium::span<const uint8_t> data,
-                                    size_t offset) {
-  return fxcrt::GetUInt16MSBFirst(data.subspan(offset).first<2u>());
-}
 
-extern "C" {
-
-unsigned long ftStreamRead(FXFT_StreamRec* stream,
-                           unsigned long offset,
-                           unsigned char* buffer,
-                           unsigned long count) {
-  if (count == 0) {
-    return 0;
-  }
-
-  IFX_SeekableReadStream* pFile =
-      static_cast<IFX_SeekableReadStream*>(stream->descriptor.pointer);
-
-  // SAFETY: required from caller.
-  if (!pFile->ReadBlockAtOffset(
-          UNSAFE_BUFFERS(pdfium::span(buffer, count), offset))) {
-    return 0;
-  }
-  return count;
-}
-
-void ftStreamClose(FXFT_StreamRec* stream) {}
-
-}  // extern "C"
-
-std::vector<WideString> GetNames(pdfium::span<const uint8_t> name_table) {
-  std::vector<WideString> results;
-  if (name_table.empty()) {
-    return results;
-  }
-
-  uint16_t nNameCount = ReadUInt16FromSpanAtOffset(name_table, 2);
-  pdfium::span<const uint8_t> str =
-      name_table.subspan(ReadUInt16FromSpanAtOffset(name_table, 4));
-  pdfium::span<const uint8_t> name_record = name_table.subspan<6u>();
-  for (uint16_t i = 0; i < nNameCount; ++i) {
-    uint16_t nNameID = ReadUInt16FromSpanAtOffset(name_table, i * 12 + 6);
-    if (nNameID != 1) {
-      continue;
-    }
-
-    uint16_t nPlatformID = ReadUInt16FromSpanAtOffset(name_record, i * 12);
-    uint16_t nNameLength = ReadUInt16FromSpanAtOffset(name_record, i * 12 + 8);
-    uint16_t nNameOffset = ReadUInt16FromSpanAtOffset(name_record, i * 12 + 10);
-    if (nPlatformID != 1) {
-      WideString wsFamily;
-      for (uint16_t j = 0; j < nNameLength / 2; ++j) {
-        wchar_t wcTemp = ReadUInt16FromSpanAtOffset(str, nNameOffset + j * 2);
-        wsFamily += wcTemp;
-      }
-      results.push_back(wsFamily);
-      continue;
-    }
-
-    // Avoid out of bounds crashes if the length and/or offset are wrong.
-    if (static_cast<size_t>(nNameLength) + nNameOffset >= str.size()) {
-      continue;
-    }
-
-    WideString wsFamily;
-    for (uint16_t j = 0; j < nNameLength; ++j) {
-      wchar_t wcTemp = str[nNameOffset + j];
-      wsFamily += wcTemp;
-    }
-    results.push_back(wsFamily);
-  }
-  return results;
-}
-
-uint32_t GetFlags(const RetainPtr<CFX_Face>& face) {
-  uint32_t flags = 0;
-  if (face->IsBold()) {
-    flags |= pdfium::kFontStyleForceBold;
-  }
-  if (face->IsItalic()) {
-    flags |= pdfium::kFontStyleItalic;
-  }
-  if (face->IsFixedWidth()) {
-    flags |= pdfium::kFontStyleFixedPitch;
-  }
-
-  std::optional<std::array<uint32_t, 2>> code_page_range =
-      face->GetOs2CodePageRange();
-  if (code_page_range.has_value() && (code_page_range.value()[0] & (1 << 31))) {
-    flags |= pdfium::kFontStyleSymbolic;
-  }
-
-  std::optional<std::array<uint8_t, 2>> panose = face->GetOs2Panose();
-  if (panose.has_value() && panose.value()[0] == 2) {
-    uint8_t serif = panose.value()[1];
-    if ((serif > 1 && serif < 10) || serif > 13) {
-      flags |= pdfium::kFontStyleSerif;
-    }
-  }
-  return flags;
-}
-
-RetainPtr<IFX_SeekableReadStream> CreateFontStream(CFX_FontMapper* font_mapper,
-                                                   size_t index) {
+RetainPtr<CFX_ReadOnlyFixedSizeDataVectorStream> CreateFontStream(
+    CFX_FontMapper* font_mapper,
+    size_t index) {
   FixedSizeDataVector<uint8_t> buffer = font_mapper->RawBytesForIndex(index);
   if (buffer.empty()) {
     return nullptr;
   }
-  return pdfium::MakeRetain<CFX_ReadOnlyVectorStream>(std::move(buffer));
+  return pdfium::MakeRetain<CFX_ReadOnlyFixedSizeDataVectorStream>(
+      std::move(buffer));
 }
 
-RetainPtr<IFX_SeekableReadStream> CreateFontStream(
+RetainPtr<CFX_ReadOnlyFixedSizeDataVectorStream> CreateFontStream(
     const ByteString& bsFaceName) {
   CFX_FontMgr* font_mgr = CFX_GEModule::Get()->GetFontMgr();
   CFX_FontMapper* font_mapper = font_mgr->GetBuiltinMapper();
@@ -535,66 +419,6 @@ RetainPtr<IFX_SeekableReadStream> CreateFontStream(
     }
   }
   return nullptr;
-}
-
-RetainPtr<CFX_Face> LoadFace(
-    const RetainPtr<IFX_SeekableReadStream>& font_stream,
-    int32_t iFaceIndex) {
-  if (!font_stream) {
-    return nullptr;
-  }
-
-  CFX_FontMgr* font_mgr = CFX_GEModule::Get()->GetFontMgr();
-  FXFT_LibraryRec* library = font_mgr->GetFTLibrary();
-  if (!library) {
-    return nullptr;
-  }
-
-  // TODO(palmer): This memory will be freed with |ft_free| (which is |free|).
-  // Ultimately, we want to change this to:
-  //   FXFT_Stream ftStream = FX_Alloc(FXFT_StreamRec, 1);
-  // https://bugs.chromium.org/p/pdfium/issues/detail?id=690
-  FXFT_StreamRec* ftStream =
-      static_cast<FXFT_StreamRec*>(ft_scalloc(sizeof(FXFT_StreamRec), 1));
-  *ftStream = {};  // Aggregate initialization.
-  static_assert(std::is_aggregate_v<std::remove_pointer_t<decltype(ftStream)>>);
-  ftStream->base = nullptr;
-  ftStream->descriptor.pointer = static_cast<void*>(font_stream.Get());
-  ftStream->pos = 0;
-  ftStream->size = static_cast<unsigned long>(font_stream->GetSize());
-  ftStream->read = ftStreamRead;
-  ftStream->close = ftStreamClose;
-
-  FT_Open_Args ftArgs = {};  // Aggregate initialization.
-  static_assert(std::is_aggregate_v<decltype(ftArgs)>);
-  ftArgs.flags |= FT_OPEN_STREAM;
-  ftArgs.stream = ftStream;
-
-  RetainPtr<CFX_Face> pFace = CFX_Face::Open(library, &ftArgs, iFaceIndex);
-  if (!pFace) {
-    ft_sfree(ftStream);
-    return nullptr;
-  }
-  pFace->SetPixelSize(0, 64);
-  return pFace;
-}
-
-bool VerifyUnicodeForFontDescriptor(CFGAS_FontDescriptor* pDesc,
-                                    wchar_t wcUnicode) {
-  if (!pDesc->face_) {
-    RetainPtr<IFX_SeekableReadStream> pFileRead =
-        CreateFontStream(pDesc->face_name_.ToUTF8());
-    if (!pFileRead) {
-      return false;
-    }
-    pDesc->face_ = LoadFace(pFileRead, pDesc->face_index_);
-    if (!pDesc->face_) {
-      return false;
-    }
-    pDesc->face_->ClearExternalStream();
-  }
-  return pDesc->face_->SelectCharMap(fxge::FontEncoding::kUnicode) &&
-         pDesc->face_->GetCharIndex(wcUnicode);
 }
 
 bool IsPartName(const WideString& name1, const WideString& name2) {
@@ -610,12 +434,14 @@ int32_t CalcPenalty(CFGAS_FontDescriptor* pInstalled,
   if (FontName.GetLength() != 0) {
     if (FontName != pInstalled->face_name_) {
       size_t i;
-      for (i = 0; i < pInstalled->family_names_.size(); ++i) {
-        if (pInstalled->family_names_[i] == FontName) {
+      pdfium::span<const WideString> names =
+          pInstalled->family_names_->GetFamilyNames();
+      for (i = 0; i < names.size(); ++i) {
+        if (names[i] == FontName) {
           break;
         }
       }
-      if (i == pInstalled->family_names_.size()) {
+      if (i == names.size()) {
         nPenalty += 0xFFFF;
       } else {
         nPenalty -= 28000;
@@ -625,12 +451,14 @@ int32_t CalcPenalty(CFGAS_FontDescriptor* pInstalled,
     }
     if (nPenalty == 30000 && !IsPartName(pInstalled->face_name_, FontName)) {
       size_t i;
-      for (i = 0; i < pInstalled->family_names_.size(); i++) {
-        if (IsPartName(pInstalled->family_names_[i], FontName)) {
+      pdfium::span<const WideString> names =
+          pInstalled->family_names_->GetFamilyNames();
+      for (i = 0; i < names.size(); i++) {
+        if (IsPartName(names[i], FontName)) {
           break;
         }
       }
-      if (i == pInstalled->family_names_.size()) {
+      if (i == names.size()) {
         nPenalty += 0xFFFF;
       } else {
         nPenalty -= 26000;
@@ -664,7 +492,7 @@ int32_t CalcPenalty(CFGAS_FontDescriptor* pInstalled,
           ? static_cast<uint16_t>(-1)
           : FX_GetCodePageBit(wCodePage);
   if (wBit != static_cast<uint16_t>(-1)) {
-    DCHECK(wBit < 64);
+    DCHECK_LT(wBit, 64);
     if ((pInstalled->csb_[wBit / 32] & (1 << (wBit % 32))) == 0) {
       nPenalty += 0xFFFF;
     } else {
@@ -674,7 +502,7 @@ int32_t CalcPenalty(CFGAS_FontDescriptor* pInstalled,
   wBit = (wcUnicode == 0 || wcUnicode == 0xFFFE) ? FGAS_FONTUSB::kNoBitField
                                                  : FX_GetUnicodeBit(wcUnicode);
   if (wBit != FGAS_FONTUSB::kNoBitField) {
-    DCHECK(wBit < 128);
+    DCHECK_LT(wBit, 128);
     if ((pInstalled->usb_[wBit / 32] & (1 << (wBit % 32))) == 0) {
       nPenalty += 0xFFFF;
     } else {
@@ -690,9 +518,35 @@ CFGAS_FontDescriptor::CFGAS_FontDescriptor() = default;
 
 CFGAS_FontDescriptor::~CFGAS_FontDescriptor() = default;
 
+bool CFGAS_FontDescriptor::VerifyUnicode(wchar_t unicode) {
+  if (!face_) {
+    RetainPtr<CFX_ReadOnlyFixedSizeDataVectorStream> file_read =
+        CreateFontStream(face_name_.ToUTF8());
+    if (!file_read) {
+      return false;
+    }
+    RetainPtr<CFX_Face> ft_face =
+        CFX_Face::New(nullptr, file_read, face_index_);
+    if (!ft_face) {
+      return false;
+    }
+    face_ = std::move(ft_face);
+  }
+  return face_->SelectCharMap(fxge::FontEncoding::kUnicode) &&
+         face_->GetCharIndex(unicode);
+}
+
 CFGAS_FontMgr::CFGAS_FontMgr() = default;
 
 CFGAS_FontMgr::~CFGAS_FontMgr() = default;
+
+void CFGAS_FontMgr::EnsureFontsEnumerated() {
+  if (fonts_enumerated_) {
+    return;
+  }
+  fonts_enumerated_ = true;
+  EnumFontsFromFontMapper();
+}
 
 bool CFGAS_FontMgr::EnumFontsFromFontMapper() {
   CFX_FontMapper* font_mapper =
@@ -700,15 +554,15 @@ bool CFGAS_FontMgr::EnumFontsFromFontMapper() {
   font_mapper->LoadInstalledFonts();
 
   for (size_t i = 0; i < font_mapper->GetFaceSize(); ++i) {
-    RetainPtr<IFX_SeekableReadStream> font_stream =
+    RetainPtr<CFX_ReadOnlyFixedSizeDataVectorStream> font_stream =
         CreateFontStream(font_mapper, i);
     if (!font_stream) {
       continue;
     }
 
-    WideString wsFaceName =
+    WideString face_name =
         WideString::FromDefANSI(font_mapper->GetFaceName(i).AsStringView());
-    RegisterFaces(font_stream, wsFaceName);
+    RegisterFaces(font_stream, face_name);
   }
 
   return !installed_fonts_.empty();
@@ -725,13 +579,13 @@ RetainPtr<CFGAS_GEFont> CFGAS_FontMgr::GetFontByUnicodeImpl(
     uint32_t dwHash,
     FX_CodePage wCodePage,
     uint16_t /* wBitField*/) {
-  if (!pdfium::Contains(hash_2candidate_list_, dwHash)) {
-    hash_2candidate_list_[dwHash] =
+  if (!pdfium::Contains(hash_to_candidates_map_, dwHash)) {
+    hash_to_candidates_map_[dwHash] =
         MatchFonts(wCodePage, dwFontStyles, pszFontFamily, wUnicode);
   }
-  for (const auto& info : hash_2candidate_list_[dwHash]) {
+  for (const auto& info : hash_to_candidates_map_[dwHash]) {
     CFGAS_FontDescriptor* pDesc = info.font;
-    if (!VerifyUnicodeForFontDescriptor(pDesc, wUnicode)) {
+    if (!pDesc->VerifyUnicode(wUnicode)) {
       continue;
     }
     RetainPtr<CFGAS_GEFont> font =
@@ -750,28 +604,27 @@ RetainPtr<CFGAS_GEFont> CFGAS_FontMgr::GetFontByUnicodeImpl(
 }
 
 RetainPtr<CFGAS_GEFont> CFGAS_FontMgr::LoadFontInternal(
-    const WideString& wsFaceName,
-    int32_t iFaceIndex) {
-  RetainPtr<IFX_SeekableReadStream> font_stream =
-      CreateFontStream(wsFaceName.ToUTF8());
+    const WideString& face_name,
+    int32_t face_index) {
+  RetainPtr<CFX_ReadOnlyFixedSizeDataVectorStream> font_stream =
+      CreateFontStream(face_name.ToUTF8());
   if (!font_stream) {
     return nullptr;
   }
-
-  auto pInternalFont = std::make_unique<CFX_Font>();
-  if (!pInternalFont->LoadFile(std::move(font_stream), iFaceIndex)) {
+  auto internal_font = std::make_unique<CFX_Font>();
+  if (!internal_font->LoadFaceFromSpanStream(font_stream, face_index, 0)) {
     return nullptr;
   }
-
-  return CFGAS_GEFont::LoadFont(std::move(pInternalFont));
+  return CFGAS_GEFont::LoadFont(std::move(internal_font));
 }
 
-std::vector<CFGAS_FontDescriptorInfo> CFGAS_FontMgr::MatchFonts(
+std::vector<CFGAS_FontDescriptor::Rank> CFGAS_FontMgr::MatchFonts(
     FX_CodePage wCodePage,
     uint32_t dwFontStyles,
     const WideString& FontName,
     wchar_t wcUnicode) {
-  std::vector<CFGAS_FontDescriptorInfo> matched_fonts;
+  EnsureFontsEnumerated();
+  std::vector<CFGAS_FontDescriptor::Rank> matched_fonts;
   for (const auto& font : installed_fonts_) {
     int32_t nPenalty =
         CalcPenalty(font.get(), wCodePage, dwFontStyles, FontName, wcUnicode);
@@ -787,67 +640,56 @@ std::vector<CFGAS_FontDescriptorInfo> CFGAS_FontMgr::MatchFonts(
   return matched_fonts;
 }
 
-void CFGAS_FontMgr::RegisterFace(RetainPtr<CFX_Face> pFace,
+void CFGAS_FontMgr::RegisterFace(RetainPtr<CFX_Face> face,
+                                 int face_index,
                                  const WideString& wsFaceName) {
-  if (!pFace->IsScalable()) {
+  if (!face->IsScalable()) {
     return;
   }
 
   auto font = std::make_unique<CFGAS_FontDescriptor>();
-  font->font_styles_ |= GetFlags(pFace);
+  font->font_styles_ |= face->GetFontStyle();
 
   std::optional<std::array<uint32_t, 4>> unicode_range =
-      pFace->GetOs2UnicodeRange();
+      face->GetOs2UnicodeRange();
   if (unicode_range.has_value()) {
     fxcrt::Copy(unicode_range.value(), font->usb_);
-  } else {
-    std::ranges::fill(font->usb_, 0);
   }
 
   std::optional<std::array<uint32_t, 2>> code_page_range =
-      pFace->GetOs2CodePageRange();
+      face->GetOs2CodePageRange();
   if (code_page_range.has_value()) {
     fxcrt::Copy(code_page_range.value(), font->csb_);
-  } else {
-    std::ranges::fill(font->csb_, 0);
   }
 
-  static constexpr uint32_t kNameTag =
-      CFX_FontMapper::MakeTag('n', 'a', 'm', 'e');
-
-  DataVector<uint8_t> table;
-  size_t table_size = pFace->GetSfntTable(kNameTag, table);
-  if (table_size) {
-    table.resize(table_size);
-    if (!pFace->GetSfntTable(kNameTag, table)) {
-      table.clear();
-    }
+  font->family_names_ = face->ParseNameTable();
+  if (!font->family_names_) {
+    font->family_names_ = std::make_unique<CFX_CTTNameTable>();
   }
-  font->family_names_ = GetNames(table);
-  font->family_names_.push_back(
-      WideString::FromUTF8(pFace->GetRec()->family_name));
+  font->family_names_->AddFamilyName(
+      WideString::FromUTF8(face->GetFamilyName().AsStringView()));
   font->face_name_ = wsFaceName;
-  font->face_index_ =
-      pdfium::checked_cast<int32_t>(pFace->GetRec()->face_index);
+  font->face_index_ = face_index;
   installed_fonts_.push_back(std::move(font));
 }
 
 void CFGAS_FontMgr::RegisterFaces(
-    const RetainPtr<IFX_SeekableReadStream>& font_stream,
-    const WideString& wsFaceName) {
-  int32_t index = 0;
-  int32_t num_faces = 0;
+    const RetainPtr<CFX_ReadOnlyFixedSizeDataVectorStream>& font_stream,
+    const WideString& face_name) {
+  int index = 0;
+  int num_faces = 0;
   do {
-    RetainPtr<CFX_Face> pFace = LoadFace(font_stream, index++);
-    if (!pFace) {
+    RetainPtr<CFX_Face> face = CFX_Face::New(nullptr, font_stream, index);
+    if (!face) {
+      ++index;
       continue;
     }
     // All faces keep number of faces. It can be retrieved from any one face.
     if (num_faces == 0) {
-      num_faces = pdfium::checked_cast<int32_t>(pFace->GetRec()->num_faces);
+      num_faces = face->GetNumFaces();
     }
-    RegisterFace(pFace, wsFaceName);
-    pFace->ClearExternalStream();
+    RegisterFace(face, index, face_name);
+    ++index;
   } while (index < num_faces);
 }
 
@@ -887,15 +729,15 @@ RetainPtr<CFGAS_GEFont> CFGAS_FontMgr::GetFontByCodePage(
   RetainPtr<CFGAS_GEFont> font =
       CFGAS_GEFont::LoadFont(pFD->wsFontFace, dwFontStyles, wCodePage);
 #else   // BUILDFLAG(IS_WIN)
-  if (!pdfium::Contains(hash_2candidate_list_, dwHash)) {
-    hash_2candidate_list_[dwHash] =
+  if (!pdfium::Contains(hash_to_candidates_map_, dwHash)) {
+    hash_to_candidates_map_[dwHash] =
         MatchFonts(wCodePage, dwFontStyles, WideString(pszFontFamily), 0);
   }
-  if (hash_2candidate_list_[dwHash].empty()) {
+  if (hash_to_candidates_map_[dwHash].empty()) {
     return nullptr;
   }
 
-  CFGAS_FontDescriptor* pDesc = hash_2candidate_list_[dwHash].front().font;
+  CFGAS_FontDescriptor* pDesc = hash_to_candidates_map_[dwHash].front().font;
   RetainPtr<CFGAS_GEFont> font =
       LoadFontInternal(pDesc->face_name_, pDesc->face_index_);
 #endif  // BUILDFLAG(IS_WIN)
@@ -925,7 +767,7 @@ RetainPtr<CFGAS_GEFont> CFGAS_FontMgr::GetFontByUnicode(
           ? LongFormHash(wCodePage, wBitField, dwFontStyles, pszFontFamily)
           : ShortFormHash(wCodePage, dwFontStyles, pszFontFamily);
   for (auto& font : hash_2fonts_[dwHash]) {
-    if (VerifyUnicode(font, wUnicode)) {
+    if (font->VerifyUnicode(wUnicode)) {
       return font;
     }
   }

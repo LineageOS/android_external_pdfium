@@ -9,7 +9,10 @@
 #include <algorithm>
 
 #include "core/fxcrt/byteorder.h"
+#include "core/fxcrt/bytestring.h"
+#include "core/fxcrt/fx_extension.h"
 #include "core/fxcrt/fx_safe_types.h"
+#include "core/fxcrt/fx_string.h"
 #include "core/fxcrt/numerics/safe_conversions.h"
 #include "core/fxcrt/widestring.h"
 #include "core/fxge/cfx_glyphbitmap.h"
@@ -33,9 +36,19 @@ ByteString GetStringFromTable(pdfium::span<const uint8_t> string_span,
   return ByteString(ByteStringView(string_span.subspan(offset, length)));
 }
 
+bool IsStrUpper(const ByteString& str) {
+  for (char ch : str) {
+    if (!FXSYS_IsUpperASCII(ch)) {
+      return false;
+    }
+  }
+  return true;
+}
+
 }  // namespace
 
-FX_RECT GetGlyphsBBox(const std::vector<TextGlyphPos>& glyphs, int anti_alias) {
+FX_RECT GetGlyphsBBox(const std::vector<TextGlyphPos>& glyphs,
+                      bool anti_alias_is_lcd) {
   FX_RECT rect;
   bool bStarted = false;
   for (const TextGlyphPos& glyph : glyphs) {
@@ -48,8 +61,9 @@ FX_RECT GetGlyphsBBox(const std::vector<TextGlyphPos>& glyphs, int anti_alias) {
       continue;
     }
 
-    int char_width = glyph.glyph_->GetBitmap()->GetWidth();
-    if (anti_alias == FT_RENDER_MODE_LCD) {
+    RetainPtr<const CFX_DIBitmap> glyph_bitmap = glyph.glyph_->GetBitmap();
+    int char_width = glyph_bitmap->GetWidth();
+    if (anti_alias_is_lcd) {
       char_width /= 3;
     }
 
@@ -60,7 +74,7 @@ FX_RECT GetGlyphsBBox(const std::vector<TextGlyphPos>& glyphs, int anti_alias) {
     }
 
     FX_SAFE_INT32 char_bottom = point.value().y;
-    char_bottom += glyph.glyph_->GetBitmap()->GetHeight();
+    char_bottom += glyph_bitmap->GetHeight();
     if (!char_bottom.IsValid()) {
       continue;
     }
@@ -138,16 +152,47 @@ ByteString GetNameFromTT(pdfium::span<const uint8_t> name_table,
   return ByteString();
 }
 
-size_t GetTTCIndex(pdfium::span<const uint8_t> font_data, size_t font_offset) {
+uint32_t GetTTCIndex(pdfium::span<const uint8_t> font_data,
+                     size_t font_offset) {
   pdfium::span<const uint8_t> p = font_data.subspan<8u>();
-  size_t nfont = fxcrt::GetUInt32MSBFirst(p.first<4u>());
-  for (size_t index = 0; index < nfont; index++) {
-    p = font_data.subspan(12 + index * 4);
+  uint32_t face_count = fxcrt::GetUInt32MSBFirst(p.first<4u>());
+  for (uint32_t face_index = 0; face_index < face_count; ++face_index) {
+    p = font_data.subspan(12 + face_index * 4);
     if (fxcrt::GetUInt32MSBFirst(p.first<4u>()) == font_offset) {
-      return index;
+      return face_index;
     }
   }
   return 0;
+}
+
+std::optional<FontTableLocation> FindFontTableLocation(
+    pdfium::span<const uint8_t> table_dir,
+    uint32_t tag) {
+  size_t num_tables = table_dir.size() / 16u;
+  // TODO(tsepez): iterate over span.
+  for (size_t i = 0; i < num_tables; ++i) {
+    auto entry = table_dir.subspan(i * 16u, 16u);
+    if (fxcrt::GetUInt32MSBFirst(entry.first<4u>()) == tag) {
+      uint32_t offset = fxcrt::GetUInt32MSBFirst(entry.subspan<8u, 4u>());
+      uint32_t size = fxcrt::GetUInt32MSBFirst(entry.subspan<12u, 4u>());
+      return FontTableLocation{offset, size};
+    }
+  }
+  return std::nullopt;
+}
+
+uint32_t GetCodePageRangeFromOS2(pdfium::span<const uint8_t> os2_table) {
+  if (os2_table.size() < 86) {
+    return 0;
+  }
+  return fxcrt::GetUInt32MSBFirst(os2_table.subspan<78, 4>());
+}
+
+uint16_t GetGlyphCountFromMaxp(pdfium::span<const uint8_t> maxp_table) {
+  if (maxp_table.size() < 6) {
+    return 0;
+  }
+  return fxcrt::GetUInt16MSBFirst(maxp_table.subspan<4, 2>());
 }
 
 wchar_t UnicodeFromAdobeName(const char* name) {
@@ -167,4 +212,20 @@ int NormalizeFontMetric(int64_t value, uint16_t upem) {
 
   const double scaled_value = (value * 1000.0 + upem / 2) / upem;
   return pdfium::saturated_cast<int>(scaled_value);
+}
+
+void MaybeRemoveSubsettedFontPrefix(ByteString& font_name) {
+  if (font_name.GetLength() > kSubsettedFontPrefixLength &&
+      font_name[kSubsettedFontPrefixLength] == '+' &&
+      IsStrUpper(font_name.First(kSubsettedFontPrefixLength))) {
+    font_name = font_name.Substr(kSubsettedFontPrefixLength + 1);
+  }
+}
+
+bool IsOpenTypeCFF(pdfium::span<const uint8_t> data) {
+  if (data.size() < 4) {
+    return false;
+  }
+  uint32_t tag = fxcrt::GetUInt32MSBFirst(data.first<4>());
+  return tag == FXBSTR_ID('O', 'T', 'T', 'O');
 }

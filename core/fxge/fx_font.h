@@ -7,8 +7,10 @@
 #ifndef CORE_FXGE_FX_FONT_H_
 #define CORE_FXGE_FX_FONT_H_
 
+#include <stddef.h>
 #include <stdint.h>
 
+#include <optional>
 #include <vector>
 
 #include "core/fxcrt/bytestring.h"
@@ -49,26 +51,50 @@ enum FontWeight {
 
 }  // namespace pdfium
 
-/* Other font flags */
-#define FXFONT_USEEXTERNATTR 0x80000
+// Indicates that font properties (style, weight, ...) come from an external
+// source rather than the font file itself.
+constexpr uint32_t kFontUseExternAttr = 0x80000;
+
+struct CharCodeAndIndex {
+  uint32_t char_code;
+  uint32_t glyph_index;
+
+  bool operator==(const CharCodeAndIndex&) const = default;
+};
+
+struct FontTableLocation {
+  uint32_t offset;
+  uint32_t size;
+};
+
+enum class FontAntiAliasingMode : int {
+  kNormal,
+  kMono,
+  kLcd,
+};
 
 // These numbers come from the OpenType name table specification.
 constexpr uint16_t kNamePlatformAppleUnicode = 0;
 constexpr uint16_t kNamePlatformMac = 1;
 constexpr uint16_t kNamePlatformWindows = 3;
 
-#if defined(PDF_USE_SKIA)
-class SkTypeface;
-
-using CFX_TypeFace = SkTypeface;
-#endif
+// The length of the font subset prefix, as defined in ISO 32000-1:2008 spec,
+// section 9.6.4 "Font Subsets".
+constexpr size_t kSubsettedFontPrefixLength = 6;
 
 class TextGlyphPos;
 
-FX_RECT GetGlyphsBBox(const std::vector<TextGlyphPos>& glyphs, int anti_alias);
+FX_RECT GetGlyphsBBox(const std::vector<TextGlyphPos>& glyphs,
+                      bool anti_alias_is_lcd);
 
 ByteString GetNameFromTT(pdfium::span<const uint8_t> name_table, uint32_t name);
-size_t GetTTCIndex(pdfium::span<const uint8_t> font_data, size_t font_offset);
+uint32_t GetTTCIndex(pdfium::span<const uint8_t> font_data, size_t font_offset);
+uint32_t GetCodePageRangeFromOS2(pdfium::span<const uint8_t> os2_table);
+uint16_t GetGlyphCountFromMaxp(pdfium::span<const uint8_t> maxp_table);
+
+std::optional<FontTableLocation> FindFontTableLocation(
+    pdfium::span<const uint8_t> table_dir,
+    uint32_t tag);
 
 inline bool FontStyleIsForceBold(uint32_t style) {
   return !!(style & pdfium::kFontStyleForceBold);
@@ -113,5 +139,13 @@ ByteString AdobeNameFromUnicode(wchar_t unicode);
 // If the computed result is excessively large and does not fit in an int,
 // NormalizeFontMetric() handles that with `saturated_cast()`.
 int NormalizeFontMetric(int64_t value, uint16_t upem);
+
+// Removes the "XXXXXX+" prefix from a subsetted font name if present. The
+// prefix must be 6 uppercase ASCII letters followed by a '+'.
+void MaybeRemoveSubsettedFontPrefix(ByteString& font_name);
+
+// Returns true if the font data starts with the "OTTO" tag, indicating an
+// OpenType font with CFF data.
+bool IsOpenTypeCFF(pdfium::span<const uint8_t> data);
 
 #endif  // CORE_FXGE_FX_FONT_H_

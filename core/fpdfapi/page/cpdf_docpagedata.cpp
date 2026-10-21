@@ -40,10 +40,10 @@
 #include "core/fxcrt/fx_safe_types.h"
 #include "core/fxcrt/scoped_set_insertion.h"
 #include "core/fxcrt/span.h"
+#include "core/fxge/cfx_charmap_resolver.h"
 #include "core/fxge/cfx_font.h"
-#include "core/fxge/cfx_fontmapper.h"
+#include "core/fxge/cfx_standardfont.h"
 #include "core/fxge/cfx_substfont.h"
-#include "core/fxge/cfx_unicodeencoding.h"
 #include "core/fxge/fx_font.h"
 
 namespace {
@@ -88,13 +88,13 @@ ByteString GetPSNameFromTT(HDC hDC) {
 #endif  // BUILDFLAG(IS_WIN)
 
 void InsertWidthArray1(CFX_Font* font,
-                       CFX_UnicodeEncoding* pEncoding,
+                       CFX_CharmapResolver* charmap_resolver,
                        wchar_t start,
                        wchar_t end,
                        CPDF_Array* pWidthArray) {
   std::vector<int> widths(end - start + 1);
   for (size_t i = 0; i < widths.size(); ++i) {
-    int glyph_index = pEncoding->GlyphFromCharCode(start + i);
+    int glyph_index = charmap_resolver->GlyphFromCharCode(start + i);
     widths[i] = font->GetGlyphWidth(glyph_index);
   }
   InsertWidthArrayImpl(std::move(widths), pWidthArray);
@@ -505,17 +505,17 @@ RetainPtr<CPDF_StreamAcc> CPDF_DocPageData::GetFontFileStreamAcc(
 }
 
 void CPDF_DocPageData::MaybePurgeFontFileStreamAcc(
-    RetainPtr<CPDF_StreamAcc>&& pStreamAcc) {
-  if (!pStreamAcc) {
+    RetainPtr<CPDF_StreamAcc>&& stream_acc) {
+  if (!stream_acc) {
     return;
   }
 
-  RetainPtr<const CPDF_Stream> font_stream = pStreamAcc->GetStream();
+  RetainPtr<const CPDF_Stream> font_stream = stream_acc->GetStream();
   if (!font_stream) {
     return;
   }
 
-  pStreamAcc.Reset();  // Drop moved caller's reference.
+  stream_acc.Reset();  // Drop moved caller's reference.
   auto it = font_file_map_.find(font_stream);
   if (it != font_file_map_.end() && it->second->HasOneRef()) {
     font_file_map_.erase(it);
@@ -533,13 +533,13 @@ std::unique_ptr<CPDF_Font::FormIface> CPDF_DocPageData::CreateForm(
 RetainPtr<CPDF_Font> CPDF_DocPageData::AddStandardFont(
     const ByteString& fontName,
     const CPDF_FontEncoding* pEncoding) {
-  ByteString mutable_name(fontName);
-  std::optional<CFX_FontMapper::StandardFont> font_id =
-      CFX_FontMapper::GetStandardFontName(&mutable_name);
+  std::optional<CFX_StandardFont::Index> font_id =
+      CFX_StandardFont::GetStandardFontIndex(fontName);
   if (!font_id.has_value()) {
     return nullptr;
   }
-  return GetStandardFont(mutable_name, pEncoding);
+  return GetStandardFont(
+      CFX_StandardFont::GetCanonicalFontName(font_id.value()), pEncoding);
 }
 
 RetainPtr<CPDF_Font> CPDF_DocPageData::AddFont(std::unique_ptr<CFX_Font> font,
@@ -558,12 +558,12 @@ RetainPtr<CPDF_Font> CPDF_DocPageData::AddFont(std::unique_ptr<CFX_Font> font,
   auto pBaseDict = GetDocument()->NewIndirect<CPDF_Dictionary>();
   pBaseDict->SetNewFor<CPDF_Name>("Type", "Font");
 
-  auto pEncoding = std::make_unique<CFX_UnicodeEncoding>(font.get());
+  auto charmap_resolver = CFX_CharmapResolver::CreateUnicode(font.get());
   RetainPtr<CPDF_Dictionary> font_dict = pBaseDict;
   if (!bCJK) {
-    auto pWidths = pdfium::MakeRetain<CPDF_Array>();
+    auto pWidths = GetDocument()->New<CPDF_Array>();
     for (int charcode = 32; charcode < 128; charcode++) {
-      int glyph_index = pEncoding->GlyphFromCharCode(charcode);
+      int glyph_index = charmap_resolver->GlyphFromCharCode(charcode);
       int char_width = font->GetGlyphWidth(glyph_index);
       pWidths->AppendNew<CPDF_Number>(char_width);
     }
@@ -572,7 +572,7 @@ RetainPtr<CPDF_Font> CPDF_DocPageData::AddFont(std::unique_ptr<CFX_Font> font,
       pBaseDict->SetNewFor<CPDF_Name>("Encoding",
                                       pdfium::font_encodings::kWinAnsiEncoding);
       for (int charcode = 128; charcode <= 255; charcode++) {
-        int glyph_index = pEncoding->GlyphFromCharCode(charcode);
+        int glyph_index = charmap_resolver->GlyphFromCharCode(charcode);
         int char_width = font->GetGlyphWidth(glyph_index);
         pWidths->AppendNew<CPDF_Number>(char_width);
       }
@@ -582,7 +582,7 @@ RetainPtr<CPDF_Font> CPDF_DocPageData::AddFont(std::unique_ptr<CFX_Font> font,
         pdfium::span<const uint16_t> pUnicodes =
             kFX_CharsetUnicodes[i].unicodes_;
         for (int j = 0; j < 128; j++) {
-          int glyph_index = pEncoding->GlyphFromCharCode(pUnicodes[j]);
+          int glyph_index = charmap_resolver->GlyphFromCharCode(pUnicodes[j]);
           int char_width = font->GetGlyphWidth(glyph_index);
           pWidths->AppendNew<CPDF_Number>(char_width);
         }
@@ -591,30 +591,32 @@ RetainPtr<CPDF_Font> CPDF_DocPageData::AddFont(std::unique_ptr<CFX_Font> font,
     ProcessNonbCJK(pBaseDict, font->IsBold(), font->IsItalic(), basefont,
                    std::move(pWidths));
   } else {
-    font_dict = ProcessbCJK(
-        pBaseDict, charset, basefont,
-        [&font, &pEncoding](wchar_t start, wchar_t end, CPDF_Array* widthArr) {
-          InsertWidthArray1(font.get(), pEncoding.get(), start, end, widthArr);
-        });
+    font_dict =
+        ProcessbCJK(pBaseDict, charset, basefont,
+                    [&font, &charmap_resolver](wchar_t start, wchar_t end,
+                                               CPDF_Array* widthArr) {
+                      InsertWidthArray1(font.get(), charmap_resolver.get(),
+                                        start, end, widthArr);
+                    });
   }
   int italicangle = font->GetSubstFontItalicAngle();
   FX_RECT bbox = font->GetBBox().value_or(FX_RECT());
-  auto pBBox = pdfium::MakeRetain<CPDF_Array>();
+  auto pBBox = GetDocument()->New<CPDF_Array>();
   pBBox->AppendNew<CPDF_Number>(bbox.left);
   pBBox->AppendNew<CPDF_Number>(bbox.bottom);
   pBBox->AppendNew<CPDF_Number>(bbox.right);
   pBBox->AppendNew<CPDF_Number>(bbox.top);
   int32_t nStemV = 0;
   if (font->GetSubstFont()) {
-    nStemV = font->GetSubstFont()->weight_ / 5;
+    nStemV = font->GetSubstFont()->GetEstimatedStemV();
   } else {
     static constexpr char kStemChars[] = {'i', 'I', '!', '1'};
     static constexpr pdfium::span<const char> kStemSpan{kStemChars};
-    uint32_t glyph = pEncoding->GlyphFromCharCode(kStemSpan.front());
+    uint32_t glyph = charmap_resolver->GlyphFromCharCode(kStemSpan.front());
     const auto remaining = kStemSpan.subspan<1>();
     nStemV = font->GetGlyphWidth(glyph);
     for (auto ch : remaining) {
-      glyph = pEncoding->GlyphFromCharCode(ch);
+      glyph = charmap_resolver->GlyphFromCharCode(ch);
       int width = font->GetGlyphWidth(glyph);
       if (width > 0 && width < nStemV) {
         nStemV = width;
@@ -687,7 +689,7 @@ RetainPtr<CPDF_Font> CPDF_DocPageData::AddWindowsFont(LOGFONTA* pLogFont) {
     }
     std::array<int, 224> char_widths;
     GetCharWidth(hDC, 32, 255, char_widths.data());
-    auto pWidths = pdfium::MakeRetain<CPDF_Array>();
+    auto pWidths = GetDocument()->New<CPDF_Array>();
     for (const auto char_width : char_widths) {
       pWidths->AppendNew<CPDF_Number>(char_width);
     }
@@ -700,7 +702,7 @@ RetainPtr<CPDF_Font> CPDF_DocPageData::AddWindowsFont(LOGFONTA* pLogFont) {
                       InsertWidthArray(hDC, start, end, widthArr);
                     });
   }
-  auto pBBox = pdfium::MakeRetain<CPDF_Array>();
+  auto pBBox = GetDocument()->New<CPDF_Array>();
   for (const auto bound : bbox) {
     pBBox->AppendNew<CPDF_Number>(bound);
   }

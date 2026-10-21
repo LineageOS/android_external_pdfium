@@ -3,6 +3,7 @@
 // found in the LICENSE file.
 
 #include <stdint.h>
+#include <time.h>
 
 #include <array>
 #include <limits>
@@ -24,15 +25,15 @@
 #include "core/fxcrt/check.h"
 #include "core/fxcrt/compiler_specific.h"
 #include "core/fxcrt/fx_codepage.h"
-#include "core/fxcrt/fx_memcpy_wrappers.h"
 #include "core/fxcrt/fx_system.h"
 #include "core/fxcrt/span.h"
 #include "core/fxcrt/stl_util.h"
-#include "core/fxge/cfx_defaultrenderdevice.h"
+#include "core/fxge/cfx_renderdevice.h"
 #include "core/fxge/fx_font.h"
 #include "fpdfsdk/cpdfsdk_helpers.h"
 #include "public/cpp/fpdf_scopers.h"
 #include "public/fpdf_annot.h"
+#include "public/fpdf_doc.h"
 #include "public/fpdf_edit.h"
 #include "public/fpdfview.h"
 #include "testing/embedder_test.h"
@@ -44,86 +45,51 @@
 #include "testing/utils/file_util.h"
 #include "testing/utils/hash.h"
 #include "testing/utils/path_service.h"
+#include "testing/utils/scoped_time_overrides.h"
 
-using pdfium::HelloWorldChecksum;
-using pdfium::kBlankPage200By200Checksum;
+using pdfium::kBlankPage200x200Png;
+using pdfium::kHelloWorldPng;
 using testing::HasSubstr;
 using testing::Not;
 using testing::UnorderedElementsAreArray;
 
 namespace {
 
-const wchar_t kBottomText[] = L"I'm at the bottom of the page";
+constexpr wchar_t kBottomText[] = L"I'm at the bottom of the page";
 
-const char* BottomTextChecksum() {
-  if (CFX_DefaultRenderDevice::UseSkiaRenderer()) {
-#if BUILDFLAG(IS_WIN)
-    return "5d8f2b613a2f9591a52373c72d6b88ee";
-#elif BUILDFLAG(IS_APPLE)
-    return "8ca7dc6269ee68507389aa40eebcb9f8";
-#else
-    return "c62d315856a558d2666b80d474831efe";
-#endif
-  }
-#if BUILDFLAG(IS_APPLE)
-  return "81636489006a31fcb00cf29efcdf7909";
-#else
-  return "891dcb6e914c8360998055f1f47c9727";
-#endif
-}
+constexpr char kBottomTextPng[] = "bottom_text";
 
-const char* FirstRemovedChecksum() {
-  if (CFX_DefaultRenderDevice::UseSkiaRenderer()) {
-#if BUILDFLAG(IS_WIN)
-    return "251007e902e512d0359240ad957ee2dc";
-#elif BUILDFLAG(IS_APPLE)
-    return "dcb929fae86d5b935888ce7f9f1ab71b";
-#else
-    return "3006ab2b12d27246eae4faad509ac575";
-#endif
-  }
-#if BUILDFLAG(IS_APPLE)
-  return "a1dc2812692fcc7ee4f01ca77435df9d";
-#else
-  return "e1477dc3b5b3b9c560814c4d1135a02b";
-#endif
-}
+constexpr char kHelloWorldRemovedHelloWorldPng[] =
+    "hello_world_removed_hello_world";
 
-const wchar_t kLoadedFontText[] = L"I am testing my loaded font, WEE.";
+constexpr wchar_t kLoadedFontText[] = L"I am testing my loaded font, WEE.";
 
-const char* LoadedFontTextChecksum() {
-  if (CFX_DefaultRenderDevice::UseSkiaRenderer()) {
-#if BUILDFLAG(IS_WIN)
-    return "b0efd562e84958f06bb006ba27d5f4bd";
-#elif BUILDFLAG(IS_APPLE)
-    return "23e7874d160692b0ef3e0c8780f73dab";
-#else
-    return "fc2334c350cbd0d2ae6076689da09741";
-#endif
-  }
-#if BUILDFLAG(IS_APPLE)
-  return "0f3e4a7d71f9e7eb8a1a0d69403b9848";
-#else
-  return "d58570cc045dfb818b92cbabbd1a364c";
-#endif
-}
+constexpr char kLoadedTextPng[] = "loaded_text";
 
-const char kRedRectangleChecksum[] = "66d02eaa6181e2c069ce2ea99beda497";
+constexpr char kRedRectanglePng[] = "red_rectangle";
 
 // In embedded_images.pdf.
-const char kEmbeddedImage33Checksum[] = "cb3637934bb3b95a6e4ae1ea9eb9e56e";
+constexpr char kEmbeddedImage33Checksum[] = "cb3637934bb3b95a6e4ae1ea9eb9e56e";
+constexpr char kEmbeddedImage33Png[] = "embedded_images_33";
 
-const char* NotoSansSCChecksum() {
-  if (CFX_DefaultRenderDevice::UseSkiaRenderer()) {
-#if BUILDFLAG(IS_WIN)
-    return "a1bc9e4007dc2155e9f56bf16234573e";
-#elif BUILDFLAG(IS_APPLE)
-    return "9a31fb87d1c6d2346bba22d1196041cd";
-#else
-    return "5bb65e15fc0a685934cd5006dec08a76";
-#endif
+constexpr char kNotoSansScPng[] = "noto_sans_sc";
+
+time_t FakeTime() {
+  return 1587611121;  // 2020-04-23 03:05:21 UTC.
+}
+
+tm* FakeLocaltime(const time_t* time) {
+  static tm fake_local_time = {};
+  if (*time != FakeTime()) {
+    return nullptr;
   }
-  return "9a31fb87d1c6d2346bba22d1196041cd";
+  fake_local_time.tm_year = 2020 - 1900;
+  fake_local_time.tm_mon = 4 - 1;
+  fake_local_time.tm_mday = 23;
+  fake_local_time.tm_hour = 10;
+  fake_local_time.tm_min = 35;
+  fake_local_time.tm_sec = 21;
+  return &fake_local_time;
 }
 
 struct FPDFEditMoveEmbedderTestCase {
@@ -271,7 +237,7 @@ class FPDFEditEmbedderTest : public EmbedderTest {
         size_t inner_idx = 0;
         for (cur_cid = cid; cur_cid < cid + cnt; cur_cid++) {
           int width = arr->GetFloatAt(inner_idx++);
-          EXPECT_EQ(width, typed_font->GetCharWidthF(cur_cid))
+          EXPECT_EQ(width, typed_font->GetCharWidth(cur_cid))
               << " at cid " << cur_cid;
         }
         num_cids_checked += cnt;
@@ -283,7 +249,7 @@ class FPDFEditEmbedderTest : public EmbedderTest {
       ASSERT_FALSE(++idx == widths_array->size());
       int width = widths_array->GetFloatAt(idx);
       for (cur_cid = cid; cur_cid <= last_cid; cur_cid++) {
-        EXPECT_EQ(width, typed_font->GetCharWidthF(cur_cid))
+        EXPECT_EQ(width, typed_font->GetCharWidth(cur_cid))
             << " at cid " << cur_cid;
       }
       num_cids_checked += last_cid - cid + 1;
@@ -324,14 +290,14 @@ const char kExpectedPDF[] =
     "0000000017 00000 n\r\n"
     "0000000066 00000 n\r\n"
     "0000000122 00000 n\r\n"
-    "0000000192 00000 n\r\n"
+    "0000000199 00000 n\r\n"
     "trailer\r\n"
     "<<\r\n"
     "/Root 1 0 R\r\n"
     "/Info 3 0 R\r\n"
     "/Size 5/ID\\[<.*><.*>\\]>>\r\n"
     "startxref\r\n"
-    "285\r\n"
+    "292\r\n"
     "%%EOF\r\n";
 
 }  // namespace
@@ -339,9 +305,9 @@ const char kExpectedPDF[] =
 TEST_F(FPDFEditEmbedderTest, EmbedNotoSansSCFont) {
   CreateEmptyDocument();
   ScopedFPDFPage page(FPDFPage_New(document(), 0, 400, 400));
-  std::string font_path;
-  ASSERT_TRUE(PathService::GetThirdPartyFilePath(
-      "NotoSansCJK/NotoSansSC-Regular.subset.otf", &font_path));
+  std::string font_path = PathService::GetThirdPartyFilePath(
+      "NotoSansCJK/NotoSansSC-Regular.subset.otf");
+  ASSERT_FALSE(font_path.empty());
 
   std::vector<uint8_t> font_data = GetFileContents(font_path.c_str());
   ASSERT_FALSE(font_data.empty());
@@ -361,22 +327,22 @@ TEST_F(FPDFEditEmbedderTest, EmbedNotoSansSCFont) {
 
   const FS_MATRIX matrix{1, 0, 0, 1, 50, 200};
   ASSERT_TRUE(FPDFPageObj_TransformF(text_object, &matrix));
-  FPDFPage_InsertObject(page.get(), text_object);
+  EXPECT_TRUE(FPDFPage_InsertObject(page.get(), text_object));
   EXPECT_TRUE(FPDFPage_GenerateContent(page.get()));
 
   ScopedFPDFBitmap page_bitmap = RenderPage(page.get());
-  CompareBitmap(page_bitmap.get(), 400, 400, NotoSansSCChecksum());
+  CompareBitmapWithExpectationSuffix(page_bitmap.get(), kNotoSansScPng);
 
   ASSERT_TRUE(FPDF_SaveAsCopy(document(), this, 0));
-  VerifySavedDocument(400, 400, NotoSansSCChecksum());
+  VerifySavedDocumentWithExpectationSuffix(kNotoSansScPng);
 }
 
 TEST_F(FPDFEditEmbedderTest, EmbedNotoSansSCFontWithCharcodes) {
   CreateEmptyDocument();
   ScopedFPDFPage page(FPDFPage_New(document(), 0, 400, 400));
-  std::string font_path;
-  ASSERT_TRUE(PathService::GetThirdPartyFilePath(
-      "NotoSansCJK/NotoSansSC-Regular.subset.otf", &font_path));
+  std::string font_path = PathService::GetThirdPartyFilePath(
+      "NotoSansCJK/NotoSansSC-Regular.subset.otf");
+  ASSERT_FALSE(font_path.empty());
 
   std::vector<uint8_t> font_data = GetFileContents(font_path.c_str());
   ASSERT_FALSE(font_data.empty());
@@ -397,14 +363,14 @@ TEST_F(FPDFEditEmbedderTest, EmbedNotoSansSCFontWithCharcodes) {
 
   const FS_MATRIX matrix{1, 0, 0, 1, 50, 200};
   ASSERT_TRUE(FPDFPageObj_TransformF(text_object, &matrix));
-  FPDFPage_InsertObject(page.get(), text_object);
+  EXPECT_TRUE(FPDFPage_InsertObject(page.get(), text_object));
   EXPECT_TRUE(FPDFPage_GenerateContent(page.get()));
 
   ScopedFPDFBitmap page_bitmap = RenderPage(page.get());
-  CompareBitmap(page_bitmap.get(), 400, 400, NotoSansSCChecksum());
+  CompareBitmapWithExpectationSuffix(page_bitmap.get(), kNotoSansScPng);
 
   ASSERT_TRUE(FPDF_SaveAsCopy(document(), this, 0));
-  VerifySavedDocument(400, 400, NotoSansSCChecksum());
+  VerifySavedDocumentWithExpectationSuffix(kNotoSansScPng);
 }
 
 TEST_F(FPDFEditEmbedderTest, Bug2094) {
@@ -424,20 +390,30 @@ TEST_F(FPDFEditEmbedderTest, Bug2094) {
 
 TEST_F(FPDFEditEmbedderTest, EmptyCreation) {
   CreateEmptyDocument();
-  FPDF_PAGE page = FPDFPage_New(document(), 0, 640.0, 480.0);
+  ScopedFPDFPage page(FPDFPage_New(document(), 0, 640.0, 480.0));
   EXPECT_TRUE(page);
-  // The FPDFPage_GenerateContent call should do nothing.
-  EXPECT_TRUE(FPDFPage_GenerateContent(page));
+  // The FPDFPage_GenerateContent() call should do nothing.
+  EXPECT_TRUE(FPDFPage_GenerateContent(page.get()));
   EXPECT_TRUE(FPDF_SaveAsCopy(document(), this, 0));
 
   EXPECT_THAT(GetString(), testing::MatchesRegex(std::string(
                                kExpectedPDF, sizeof(kExpectedPDF))));
-  FPDF_ClosePage(page);
+}
+
+TEST_F(FPDFEditEmbedderTest, NewDocumentCreationDateHasTimeZone) {
+  ScopedTimeFunction time_scope(FakeTime);
+  ScopedLocaltimeFunction localtime_scope(FakeLocaltime);
+  ScopedFPDFDocument doc(FPDF_CreateNewDocument());
+  ASSERT_TRUE(doc);
+
+  unsigned short buf[128];
+  ASSERT_EQ(48u, FPDF_GetMetaText(doc.get(), "CreationDate", buf, sizeof(buf)));
+  EXPECT_EQ(L"D:20200423103521+07'30'", GetPlatformWString(buf));
 }
 
 // Regression test for https://crbug.com/667012
 TEST_F(FPDFEditEmbedderTest, RasterizePDF) {
-  const char kAllBlackChecksum[] = "5708fc5c4a8bd0abde99c8e8f0390615";
+  const char kAllBlackPng[] = "black_612x792";
 
   // Get the bitmap for the original document.
   ScopedFPDFBitmap orig_bitmap;
@@ -446,7 +422,7 @@ TEST_F(FPDFEditEmbedderTest, RasterizePDF) {
     ScopedPage orig_page = LoadScopedPage(0);
     ASSERT_TRUE(orig_page);
     orig_bitmap = RenderLoadedPage(orig_page.get());
-    CompareBitmap(orig_bitmap.get(), 612, 792, kAllBlackChecksum);
+    CompareBitmap(orig_bitmap.get(), kAllBlackPng);
   }
 
   // Create a new document from |orig_bitmap| and save it.
@@ -462,7 +438,7 @@ TEST_F(FPDFEditEmbedderTest, RasterizePDF) {
                                        orig_bitmap.get()));
     static constexpr FS_MATRIX kLetterScaleMatrix{612, 0, 0, 792, 0, 0};
     EXPECT_TRUE(FPDFPageObj_SetMatrix(temp_img.get(), &kLetterScaleMatrix));
-    FPDFPage_InsertObject(temp_page.get(), temp_img.release());
+    EXPECT_TRUE(FPDFPage_InsertObject(temp_page.get(), temp_img.release()));
     EXPECT_TRUE(FPDFPage_GenerateContent(temp_page.get()));
     EXPECT_TRUE(FPDF_SaveAsCopy(temp_doc.get(), this, 0));
   }
@@ -470,12 +446,12 @@ TEST_F(FPDFEditEmbedderTest, RasterizePDF) {
   // Get the generated content. Make sure it is at least as big as the original
   // PDF.
   EXPECT_GT(GetString().size(), 923u);
-  VerifySavedDocument(612, 792, kAllBlackChecksum);
+  VerifySavedDocument(kAllBlackPng);
 }
 
 TEST_F(FPDFEditEmbedderTest, AddPaths) {
   // Start with a blank page
-  FPDF_PAGE page = FPDFPage_New(CreateNewDocument(), 0, 612, 792);
+  ScopedFPDFPage page(FPDFPage_New(CreateNewDocument(), 0, 612, 792));
   ASSERT_TRUE(page);
 
   // We will first add a red rectangle
@@ -507,10 +483,10 @@ TEST_F(FPDFEditEmbedderTest, AddPaths) {
   matrix = {1.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f};
   EXPECT_TRUE(FPDFPageObj_SetMatrix(red_rect, &matrix));
 
-  FPDFPage_InsertObject(page, red_rect);
+  EXPECT_TRUE(FPDFPage_InsertObject(page.get(), red_rect));
   {
-    ScopedFPDFBitmap page_bitmap = RenderPage(page);
-    CompareBitmap(page_bitmap.get(), 612, 792, kRedRectangleChecksum);
+    ScopedFPDFBitmap page_bitmap = RenderPage(page.get());
+    CompareBitmap(page_bitmap.get(), kRedRectanglePng);
   }
 
   // Now add to that a green rectangle with some medium alpha
@@ -569,11 +545,10 @@ TEST_F(FPDFEditEmbedderTest, AddPaths) {
   EXPECT_TRUE(FPDFPathSegment_GetClose(segment));
 
   EXPECT_TRUE(FPDFPath_SetDrawMode(green_rect, FPDF_FILLMODE_WINDING, 0));
-  FPDFPage_InsertObject(page, green_rect);
+  EXPECT_TRUE(FPDFPage_InsertObject(page.get(), green_rect));
   {
-    ScopedFPDFBitmap page_bitmap = RenderPage(page);
-    CompareBitmap(page_bitmap.get(), 612, 792,
-                  "7b0b87604594e773add528fae567a558");
+    ScopedFPDFBitmap page_bitmap = RenderPage(page.get());
+    CompareBitmap(page_bitmap.get(), "red_green_rectangles");
   }
 
   // Add a black triangle.
@@ -609,11 +584,10 @@ TEST_F(FPDFEditEmbedderTest, AddPaths) {
   // Make sure out of bounds index access fails properly.
   EXPECT_FALSE(FPDFPath_GetPathSegment(black_path, 3));
 
-  FPDFPage_InsertObject(page, black_path);
+  EXPECT_TRUE(FPDFPage_InsertObject(page.get(), black_path));
   {
-    ScopedFPDFBitmap page_bitmap = RenderPage(page);
-    CompareBitmap(page_bitmap.get(), 612, 792,
-                  "eadc8020a14dfcf091da2688733d8806");
+    ScopedFPDFBitmap page_bitmap = RenderPage(page.get());
+    CompareBitmap(page_bitmap.get(), "red_green_rectangles_black_triangle");
   }
 
   // Now add a more complex blue path.
@@ -626,34 +600,19 @@ TEST_F(FPDFEditEmbedderTest, AddPaths) {
   EXPECT_TRUE(FPDFPath_LineTo(blue_path, 350, 325));
   EXPECT_TRUE(FPDFPath_BezierTo(blue_path, 375, 330, 390, 360, 400, 400));
   EXPECT_TRUE(FPDFPath_Close(blue_path));
-  FPDFPage_InsertObject(page, blue_path);
+  EXPECT_TRUE(FPDFPage_InsertObject(page.get(), blue_path));
   {
-    const char* blue_path_checksum = []() {
-      if (CFX_DefaultRenderDevice::UseSkiaRenderer()) {
-        return "ed14c60702b1489c597c7d46ece7f86d";
-      }
-      return "9823e1a21bd9b72b6a442ba4f12af946";
-    }();
-    ScopedFPDFBitmap page_bitmap = RenderPage(page);
-    CompareBitmap(page_bitmap.get(), 612, 792, blue_path_checksum);
+    ScopedFPDFBitmap page_bitmap = RenderPage(page.get());
+    CompareBitmapWithExpectationSuffix(page_bitmap.get(), "blue_path");
   }
 
   // Now save the result, closing the page and document.
-  EXPECT_TRUE(FPDFPage_GenerateContent(page));
+  EXPECT_TRUE(FPDFPage_GenerateContent(page.get()));
   EXPECT_TRUE(FPDF_SaveAsCopy(document(), this, 0));
-  FPDF_ClosePage(page);
 
-  // Render the saved result. The checksum will change due to floating point
+  // Render the saved result. The images will change due to floating point
   // precision error.
-  {
-    const char* last_checksum = []() {
-      if (CFX_DefaultRenderDevice::UseSkiaRenderer()) {
-        return "ed14c60702b1489c597c7d46ece7f86d";
-      }
-      return "9823e1a21bd9b72b6a442ba4f12af946";
-    }();
-    VerifySavedDocument(612, 792, last_checksum);
-  }
+  VerifySavedDocumentWithExpectationSuffix("blue_path");
 }
 
 TEST_F(FPDFEditEmbedderTest, ClipPath) {
@@ -788,15 +747,12 @@ TEST_F(FPDFEditEmbedderTest, Bug1399) {
 }
 
 TEST_F(FPDFEditEmbedderTest, Bug1549) {
-  static const char kOriginalChecksum[] = "126366fb95e6caf8ea196780075b22b2";
-  static const char kRemovedChecksum[] = "6ec2f27531927882624b37bc7d8e12f4";
-
   ASSERT_TRUE(OpenDocument("bug_1549.pdf"));
   ScopedPage page = LoadScopedPage(0);
 
   {
     ScopedFPDFBitmap bitmap = RenderLoadedPage(page.get());
-    CompareBitmap(bitmap.get(), 100, 150, kOriginalChecksum);
+    CompareBitmap(bitmap.get(), "bug_1549");
 
     ScopedFPDFPageObject obj(FPDFPage_GetObject(page.get(), 0));
     ASSERT_EQ(FPDF_PAGEOBJ_IMAGE, FPDFPageObj_GetType(obj.get()));
@@ -807,13 +763,13 @@ TEST_F(FPDFEditEmbedderTest, Bug1549) {
 
   {
     ScopedFPDFBitmap bitmap = RenderLoadedPage(page.get());
-    CompareBitmap(bitmap.get(), 100, 150, kRemovedChecksum);
+    CompareBitmap(bitmap.get(), "bug_1549_removed");
   }
 
   ASSERT_TRUE(FPDF_SaveAsCopy(document(), this, 0));
 
-  // TODO(crbug.com/pdfium/1549): Should be `kRemovedChecksum`.
-  VerifySavedDocument(100, 150, "4f9889cd5993db20f1ab37d677ac8d26");
+  // TODO(crbug.com/42270554): Should be "bug_1549_removed".
+  VerifySavedDocument("bug_1549_incorrect");
 }
 
 TEST_F(FPDFEditEmbedderTest, SetText) {
@@ -833,25 +789,10 @@ TEST_F(FPDFEditEmbedderTest, SetText) {
   // now displayed.
   ASSERT_EQ(2, FPDFPage_CountObjects(page.get()));
 
-  const char* changed_checksum = []() {
-    if (CFX_DefaultRenderDevice::UseSkiaRenderer()) {
-#if BUILDFLAG(IS_WIN)
-      return "e1c530ca0705424f19a1b7ff0bffdbaa";
-#elif BUILDFLAG(IS_APPLE)
-      return "c65881cb16125c23e5513a16dc68f3a2";
-#else
-      return "4a8345a139507932729e07d4831cbe2b";
-#endif
-    }
-#if BUILDFLAG(IS_APPLE)
-    return "b720e83476fd6819d47c533f1f43c728";
-#else
-    return "9a85b9354a69c61772ed24151c140f46";
-#endif
-  }();
   {
     ScopedFPDFBitmap page_bitmap = RenderPage(page.get());
-    CompareBitmap(page_bitmap.get(), 200, 200, changed_checksum);
+    CompareBitmapWithExpectationSuffix(page_bitmap.get(),
+                                       "hello_world_with_changed_text");
   }
 
   // Now save the result.
@@ -859,17 +800,271 @@ TEST_F(FPDFEditEmbedderTest, SetText) {
   EXPECT_TRUE(FPDF_SaveAsCopy(document(), this, 0));
 
   // Re-open the file and check the changes were kept in the saved .pdf.
-  ASSERT_TRUE(OpenSavedDocument());
-  FPDF_PAGE saved_page = LoadSavedPage(0);
+  ScopedSavedDoc saved_document = OpenScopedSavedDocument();
+  ASSERT_TRUE(saved_document);
+  ScopedSavedPage saved_page = LoadScopedSavedPage(0);
   ASSERT_TRUE(saved_page);
-  EXPECT_EQ(2, FPDFPage_CountObjects(saved_page));
+  EXPECT_EQ(2, FPDFPage_CountObjects(saved_page.get()));
   {
-    ScopedFPDFBitmap page_bitmap = RenderPage(saved_page);
-    CompareBitmap(page_bitmap.get(), 200, 200, changed_checksum);
+    ScopedFPDFBitmap page_bitmap = RenderPage(saved_page.get());
+    CompareBitmapWithExpectationSuffix(page_bitmap.get(),
+                                       "hello_world_with_changed_text");
+  }
+}
+
+TEST_F(FPDFEditEmbedderTest, SetTextBadParams) {
+  ASSERT_TRUE(OpenDocument("hello_world.pdf"));
+  ScopedPage page = LoadScopedPage(0);
+  ASSERT_TRUE(page);
+
+  // Get the "Hello, world!" text object and try to change it. It should fail
+  // and not crash.
+  ASSERT_EQ(2, FPDFPage_CountObjects(page.get()));
+  FPDF_PAGEOBJECT page_object = FPDFPage_GetObject(page.get(), 0);
+  ASSERT_TRUE(page_object);
+  ScopedFPDFWideString empty_text = GetFPDFWideString(L"");
+  EXPECT_FALSE(FPDFText_SetText(page_object, empty_text.get()));
+
+  // Other invalid combinations also fail.
+  EXPECT_FALSE(FPDFText_SetText(nullptr, nullptr));
+  EXPECT_FALSE(FPDFText_SetText(page_object, nullptr));
+  ScopedFPDFWideString hi_text = GetFPDFWideString(L"hi");
+  EXPECT_FALSE(FPDFText_SetText(nullptr, hi_text.get()));
+}
+
+TEST_F(FPDFEditEmbedderTest, SetPositions) {
+  ASSERT_TRUE(OpenDocument("hello_world.pdf"));
+  ScopedPage page = LoadScopedPage(0);
+  ASSERT_TRUE(page);
+
+  // Get the "Hello, world!" text object and change its character spacing.
+  ASSERT_EQ(2, FPDFPage_CountObjects(page.get()));
+  FPDF_PAGEOBJECT page_object = FPDFPage_GetObject(page.get(), 0);
+  ASSERT_TRUE(page_object);
+  static constexpr auto kAbsolutePositions = std::to_array<const float>({
+      9.863999f,
+      15.191999f,
+      20.927999f,
+      24.264000f,
+      28.464001f,
+      31.464001f,
+      34.464001f,
+      43.127998f,
+      49.127998f,
+      53.123997f,
+      56.459995f,
+      68.459991f,
+  });
+  ASSERT_TRUE(FPDFText_SetPositions(page_object, kAbsolutePositions.data(),
+                                    kAbsolutePositions.size()));
+
+  // Remove the other text object, just like in the Bug410996566 test case.
+  {
+    ScopedFPDFPageObject obj(FPDFPage_GetObject(page.get(), 1));
+    ASSERT_TRUE(FPDFPage_RemoveObject(page.get(), obj.get()));
+  }
+  ASSERT_TRUE(FPDFPage_GenerateContent(page.get()));
+
+  static constexpr char kExpected[] = "bug_410996566";
+  {
+    ScopedFPDFBitmap bitmap = RenderPage(page.get());
+    CompareBitmapWithExpectationSuffix(bitmap.get(), kExpected);
   }
 
-  CloseSavedPage(saved_page);
-  CloseSavedDocument();
+  ASSERT_TRUE(FPDF_SaveAsCopy(document(), this, 0));
+  VerifySavedDocumentWithExpectationSuffix(kExpected);
+}
+
+TEST_F(FPDFEditEmbedderTest, SetPositionsZeroFontSize) {
+  ASSERT_TRUE(OpenDocument("hello_world.pdf"));
+  ScopedPage page = LoadScopedPage(0);
+  ASSERT_TRUE(page);
+
+  FPDF_PAGEOBJECT text_object_size_zero =
+      FPDFPageObj_NewTextObj(document(), "Arial", 0.0f);
+  ASSERT_TRUE(text_object_size_zero);
+  FPDFPage_InsertObject(page.get(), text_object_size_zero);
+
+  static constexpr auto kCharCodes = std::to_array<const uint32_t>({
+      'H',
+      'e',
+      'l',
+      'l',
+      'o',
+  });
+  ASSERT_TRUE(FPDFText_SetCharcodes(text_object_size_zero, kCharCodes.data(),
+                                    kCharCodes.size()));
+
+  static constexpr auto kAbsolutePositions = std::to_array<const float>({
+      1.0f,
+      2.0f,
+      3.0f,
+      4.0f,
+  });
+  // This fails because the font size is 0.
+  EXPECT_FALSE(FPDFText_SetPositions(text_object_size_zero,
+                                     kAbsolutePositions.data(),
+                                     kAbsolutePositions.size()));
+}
+
+TEST_F(FPDFEditEmbedderTest, SetPositionsVertical) {
+  ASSERT_TRUE(OpenDocument("vertical_text.pdf"));
+  ScopedPage page = LoadScopedPage(0);
+  ASSERT_TRUE(page);
+
+  ASSERT_EQ(3, FPDFPage_CountObjects(page.get()));
+  FPDF_PAGEOBJECT page_object = FPDFPage_GetObject(page.get(), 0);
+  ASSERT_TRUE(page_object);
+
+  static constexpr auto kAbsolutePositions = std::to_array<const float>({
+      -12.216003f,
+      -19.692005f,
+      -30.708008f,
+      -44.124011f,
+      -52.800013f,
+  });
+  ASSERT_TRUE(FPDFText_SetPositions(page_object, kAbsolutePositions.data(),
+                                    kAbsolutePositions.size()));
+
+  static constexpr char kExpected[] = "vertical_text_positioned";
+  {
+    ScopedFPDFBitmap bitmap = RenderPage(page.get());
+    CompareBitmapWithFuzzyExpectationSuffix(bitmap.get(), kExpected);
+  }
+  ASSERT_TRUE(FPDFPage_GenerateContent(page.get()));
+
+  ASSERT_TRUE(FPDF_SaveAsCopy(document(), this, 0));
+  VerifySavedDocumentWithFuzzyExpectationSuffix(kExpected);
+}
+
+TEST_F(FPDFEditEmbedderTest, SetPositionsBengali2) {
+  CreateEmptyDocument();
+  ScopedFPDFPage page(FPDFPage_New(document(), 0, 200, 200));
+
+  std::string font_path = PathService::GetThirdPartyFilePath(
+      "NotoSansBengali2/NotoSansBengali-Regular.subset.ttf");
+  ASSERT_FALSE(font_path.empty());
+  std::vector<uint8_t> font_data = GetFileContents(font_path.c_str());
+  ASSERT_FALSE(font_data.empty());
+
+  ScopedFPDFFont font(FPDFText_LoadFont(document(), font_data.data(),
+                                        font_data.size(), FPDF_FONT_TRUETYPE,
+                                        /*cid=*/true));
+  ASSERT_TRUE(font);
+
+  static constexpr float kFontSize = 20.0f;
+
+  // Calculated by HarfBuzz for "পরিকল্পনা". Then normalize to points and summed
+  // up as absolute values.
+  static constexpr auto kCharCodes =
+      std::to_array<const uint32_t>({3, 9, 5, 1, 30, 2, 8});
+  static constexpr auto kAbsolutePositions = std::to_array<const float>(
+      {14.32f, 19.64f, 31.56f, 47.7f, 62.66f, 74.74f});
+
+  ScopedFPDFPageObject text_object(
+      FPDFPageObj_CreateTextObj(document(), font.get(), kFontSize));
+  ASSERT_TRUE(text_object);
+  EXPECT_TRUE(FPDFText_SetCharcodes(text_object.get(), kCharCodes.data(),
+                                    kCharCodes.size()));
+  EXPECT_TRUE(FPDFText_SetPositions(
+      text_object.get(), kAbsolutePositions.data(), kAbsolutePositions.size()));
+
+  static constexpr FS_MATRIX kMatrix{1.0f, 0.0f, 0.0f, 1.0f, 40.0f, 60.0f};
+  ASSERT_TRUE(FPDFPageObj_TransformF(text_object.get(), &kMatrix));
+  EXPECT_TRUE(FPDFPage_InsertObject(page.get(), text_object.release()));
+
+  EXPECT_TRUE(FPDFPage_GenerateContent(page.get()));
+
+  static constexpr char kExpected[] = "set_positions_bengali2";
+  ScopedFPDFBitmap page_bitmap = RenderPage(page.get());
+  CompareBitmapWithExpectationSuffix(page_bitmap.get(), kExpected);
+
+  ASSERT_TRUE(FPDF_SaveAsCopy(document(), this, 0));
+  VerifySavedDocumentWithExpectationSuffix(kExpected);
+}
+
+TEST_F(FPDFEditEmbedderTest, SetPositionsBengali3) {
+  CreateEmptyDocument();
+  ScopedFPDFPage page(FPDFPage_New(document(), 0, 200, 200));
+
+  std::string font_path = PathService::GetThirdPartyFilePath(
+      "NotoSansBengali3/NotoSansBengali-Regular.subset.ttf");
+  ASSERT_FALSE(font_path.empty());
+  std::vector<uint8_t> font_data = GetFileContents(font_path.c_str());
+  ASSERT_FALSE(font_data.empty());
+
+  ScopedFPDFFont font(FPDFText_LoadFont(document(), font_data.data(),
+                                        font_data.size(), FPDF_FONT_TRUETYPE,
+                                        /*cid=*/true));
+  ASSERT_TRUE(font);
+
+  static constexpr float kFontSize = 20.0f;
+
+  // Calculated by HarfBuzz for "পরিকল্পনা". Then normalize to points and summed
+  // up as absolute values.
+  static constexpr auto kCharCodes1 =
+      std::to_array<const uint32_t>({4, 10, 6, 2, 21, 24});
+  static constexpr auto kCharCodes2 = std::to_array<const uint32_t>({36});
+  static constexpr auto kCharCodes3 = std::to_array<const uint32_t>({3, 9});
+  static constexpr FS_POINTF kStartPosition1{40.0f, 60.0f};
+  static constexpr auto kAbsolutePositions1 =
+      std::to_array<const float>({14.32f, 19.64f, 31.56f, 47.7f, 55.74f});
+  static constexpr FS_POINTF kStartPosition2{88.74f, 58.4f};
+  static constexpr FS_POINTF kStartPosition3{101.02f, 60.0f};
+  static constexpr auto kAbsolutePositions3 =
+      std::to_array<const float>({12.04f});
+
+  {
+    ScopedFPDFPageObject text_object(
+        FPDFPageObj_CreateTextObj(document(), font.get(), kFontSize));
+    ASSERT_TRUE(text_object);
+    EXPECT_TRUE(FPDFText_SetCharcodes(text_object.get(), kCharCodes1.data(),
+                                      kCharCodes1.size()));
+    EXPECT_TRUE(FPDFText_SetPositions(text_object.get(),
+                                      kAbsolutePositions1.data(),
+                                      kAbsolutePositions1.size()));
+
+    static constexpr FS_MATRIX kMatrix{
+        1.0f, 0.0f, 0.0f, 1.0f, kStartPosition1.x, kStartPosition1.y};
+    ASSERT_TRUE(FPDFPageObj_TransformF(text_object.get(), &kMatrix));
+    EXPECT_TRUE(FPDFPage_InsertObject(page.get(), text_object.release()));
+  }
+  {
+    ScopedFPDFPageObject text_object(
+        FPDFPageObj_CreateTextObj(document(), font.get(), kFontSize));
+    ASSERT_TRUE(text_object);
+    EXPECT_TRUE(FPDFText_SetCharcodes(text_object.get(), kCharCodes2.data(),
+                                      kCharCodes2.size()));
+
+    static constexpr FS_MATRIX kMatrix{
+        1.0f, 0.0f, 0.0f, 1.0f, kStartPosition2.x, kStartPosition2.y};
+    ASSERT_TRUE(FPDFPageObj_TransformF(text_object.get(), &kMatrix));
+    EXPECT_TRUE(FPDFPage_InsertObject(page.get(), text_object.release()));
+  }
+  {
+    ScopedFPDFPageObject text_object(
+        FPDFPageObj_CreateTextObj(document(), font.get(), kFontSize));
+    ASSERT_TRUE(text_object);
+    EXPECT_TRUE(FPDFText_SetCharcodes(text_object.get(), kCharCodes3.data(),
+                                      kCharCodes3.size()));
+    EXPECT_TRUE(FPDFText_SetPositions(text_object.get(),
+                                      kAbsolutePositions3.data(),
+                                      kAbsolutePositions3.size()));
+
+    static constexpr FS_MATRIX kMatrix{
+        1.0f, 0.0f, 0.0f, 1.0f, kStartPosition3.x, kStartPosition3.y};
+    ASSERT_TRUE(FPDFPageObj_TransformF(text_object.get(), &kMatrix));
+    EXPECT_TRUE(FPDFPage_InsertObject(page.get(), text_object.release()));
+  }
+
+  EXPECT_TRUE(FPDFPage_GenerateContent(page.get()));
+
+  static constexpr char kExpected[] = "set_positions_bengali3";
+  ScopedFPDFBitmap page_bitmap = RenderPage(page.get());
+  CompareBitmapWithFuzzyExpectationSuffix(page_bitmap.get(), kExpected);
+
+  ASSERT_TRUE(FPDF_SaveAsCopy(document(), this, 0));
+  VerifySavedDocumentWithExpectationSuffix(kExpected);
 }
 
 TEST_F(FPDFEditEmbedderTest, SetCharcodesBadParams) {
@@ -881,12 +1076,60 @@ TEST_F(FPDFEditEmbedderTest, SetCharcodesBadParams) {
   FPDF_PAGEOBJECT page_object = FPDFPage_GetObject(page.get(), 0);
   ASSERT_TRUE(page_object);
 
-  const uint32_t kDummyValue = 42;
+  const uint32_t kPlaceholderValue = 42;
   EXPECT_FALSE(FPDFText_SetCharcodes(nullptr, nullptr, 0));
   EXPECT_FALSE(FPDFText_SetCharcodes(nullptr, nullptr, 1));
-  EXPECT_FALSE(FPDFText_SetCharcodes(nullptr, &kDummyValue, 0));
-  EXPECT_FALSE(FPDFText_SetCharcodes(nullptr, &kDummyValue, 1));
+  EXPECT_FALSE(FPDFText_SetCharcodes(nullptr, &kPlaceholderValue, 0));
+  EXPECT_FALSE(FPDFText_SetCharcodes(nullptr, &kPlaceholderValue, 1));
+  EXPECT_FALSE(FPDFText_SetCharcodes(page_object, nullptr, 0));
   EXPECT_FALSE(FPDFText_SetCharcodes(page_object, nullptr, 1));
+  EXPECT_FALSE(FPDFText_SetCharcodes(page_object, &kPlaceholderValue, 0));
+}
+
+TEST_F(FPDFEditEmbedderTest, SetPositionsBadParams) {
+  ASSERT_TRUE(OpenDocument("hello_world.pdf"));
+  ScopedPage page = LoadScopedPage(0);
+  ASSERT_TRUE(page);
+
+  ASSERT_EQ(2, FPDFPage_CountObjects(page.get()));
+  FPDF_PAGEOBJECT page_object = FPDFPage_GetObject(page.get(), 0);
+  ASSERT_TRUE(page_object);
+
+  static constexpr auto kData = std::to_array<const float>(
+      {1.0f, 2.0f, 3.0f, 4.0f, 5.0f, 6.0f, 7.0f, 8.0f, 9.0f, 10.0f, 11.0f});
+  EXPECT_FALSE(FPDFText_SetPositions(nullptr, nullptr, 0));
+  EXPECT_FALSE(FPDFText_SetPositions(nullptr, nullptr, kData.size()));
+  EXPECT_FALSE(FPDFText_SetPositions(nullptr, kData.data(), 0));
+  EXPECT_FALSE(FPDFText_SetPositions(nullptr, kData.data(), kData.size()));
+  EXPECT_FALSE(FPDFText_SetPositions(page_object, nullptr, 1));
+
+  // "Hello, world!" has 13 characters, so it needs exactly 12 positions.
+  // Deliberately pass in the wrong positions count to make the API fail.
+  EXPECT_FALSE(FPDFText_SetPositions(page_object, kData.data(), 11));
+  EXPECT_FALSE(FPDFText_SetPositions(page_object, kData.data(), 13));
+
+  // `empty_text_object` has no characters, so passing in 12 positions fails.
+  ScopedFPDFPageObject empty_text_object(
+      FPDFPageObj_NewTextObj(document(), "Arial", 12.0f));
+  EXPECT_FALSE(FPDFText_SetPositions(empty_text_object.get(), kData.data(),
+                                     kData.size()));
+
+  // `one_char_text_object` has only 1 character, so there is no way for
+  // `FPDFText_SetPositions()` to succeed.
+  ScopedFPDFPageObject one_char_text_object(
+      FPDFPageObj_NewTextObj(document(), "Arial", 12.0f));
+  EXPECT_FALSE(FPDFText_SetPositions(empty_text_object.get(), kData.data(),
+                                     kData.size()));
+  static constexpr auto kCharcodes = std::to_array<const uint32_t>({88});
+  EXPECT_TRUE(FPDFText_SetCharcodes(one_char_text_object.get(),
+                                    kCharcodes.data(), kCharcodes.size()));
+  EXPECT_FALSE(FPDFText_SetPositions(one_char_text_object.get(), nullptr, 0));
+  EXPECT_FALSE(
+      FPDFText_SetPositions(one_char_text_object.get(), kData.data(), 0));
+  EXPECT_FALSE(
+      FPDFText_SetPositions(one_char_text_object.get(), kData.data(), 1));
+  EXPECT_FALSE(
+      FPDFText_SetPositions(one_char_text_object.get(), kData.data(), 2));
 }
 
 TEST_F(FPDFEditEmbedderTest, SetTextKeepClippingPath) {
@@ -895,26 +1138,10 @@ TEST_F(FPDFEditEmbedderTest, SetTextKeepClippingPath) {
   ScopedPage page = LoadScopedPage(0);
   ASSERT_TRUE(page);
 
-  const char* original_checksum = []() {
-    if (CFX_DefaultRenderDevice::UseSkiaRenderer()) {
-#if BUILDFLAG(IS_WIN)
-      return "0822ec5d476e8371544ef4bb7a0596e1";
-#elif BUILDFLAG(IS_APPLE)
-      return "721dae4e2258a52a000af88d09ec75ca";
-#else
-      return "3c04e3acc732faaf39fb0c19efd056ac";
-#endif
-    }
-#if BUILDFLAG(IS_APPLE)
-    return "ae7a25c85e0e2dd0c5cb9dd5cd37f6df";
-#else
-    return "7af7fe5b281298261eb66ac2d22f5054";
-#endif
-  }();
   {
     // When opened before any editing and saving, the clipping path is rendered.
     ScopedFPDFBitmap original_bitmap = RenderPage(page.get());
-    CompareBitmap(original_bitmap.get(), 200, 200, original_checksum);
+    CompareBitmapWithExpectationSuffix(original_bitmap.get(), "bug_1558");
   }
 
   // "Change" the text in the objects to their current values to force them to
@@ -941,7 +1168,7 @@ TEST_F(FPDFEditEmbedderTest, SetTextKeepClippingPath) {
   {
     // After editing but before saving, the clipping path is retained.
     ScopedFPDFBitmap edited_bitmap = RenderPage(page.get());
-    CompareBitmap(edited_bitmap.get(), 200, 200, original_checksum);
+    CompareBitmapWithExpectationSuffix(edited_bitmap.get(), "bug_1558");
   }
 
   // Save the file.
@@ -949,17 +1176,15 @@ TEST_F(FPDFEditEmbedderTest, SetTextKeepClippingPath) {
   EXPECT_TRUE(FPDF_SaveAsCopy(document(), this, 0));
 
   // Open the saved copy and render it.
-  ASSERT_TRUE(OpenSavedDocument());
-  FPDF_PAGE saved_page = LoadSavedPage(0);
+  ScopedSavedDoc saved_document = OpenScopedSavedDocument();
+  ASSERT_TRUE(saved_document);
+  ScopedSavedPage saved_page = LoadScopedSavedPage(0);
   ASSERT_TRUE(saved_page);
 
   {
-    ScopedFPDFBitmap saved_bitmap = RenderSavedPage(saved_page);
-    CompareBitmap(saved_bitmap.get(), 200, 200, original_checksum);
+    ScopedFPDFBitmap saved_bitmap = RenderSavedPage(saved_page.get());
+    CompareBitmapWithExpectationSuffix(saved_bitmap.get(), "bug_1558");
   }
-
-  CloseSavedPage(saved_page);
-  CloseSavedDocument();
 }
 
 TEST_F(FPDFEditEmbedderTest, Bug1574) {
@@ -968,26 +1193,10 @@ TEST_F(FPDFEditEmbedderTest, Bug1574) {
   ScopedPage page = LoadScopedPage(0);
   ASSERT_TRUE(page);
 
-  const char* original_checksum = []() {
-    if (CFX_DefaultRenderDevice::UseSkiaRenderer()) {
-#if BUILDFLAG(IS_WIN)
-      return "6f22adb3ba2a2c60a940bfb52e14dd58";
-#elif BUILDFLAG(IS_APPLE)
-      return "afa2260cbe84be78867940d72420d0b4";
-#else
-      return "d76a31d931a350f0809226a41029a9a4";
-#endif
-    }
-#if BUILDFLAG(IS_APPLE)
-    return "1226bc2b8072622eb28f52321876e814";
-#else
-    return "c5241eef60b9eac68ed1f2a5fd002703";
-#endif
-  }();
   {
     // When opened before any editing and saving, the text object is rendered.
     ScopedFPDFBitmap original_bitmap = RenderPage(page.get());
-    CompareBitmap(original_bitmap.get(), 200, 300, original_checksum);
+    CompareBitmapWithExpectationSuffix(original_bitmap.get(), "bug_1574");
   }
 
   // "Change" the text in the objects to their current values to force them to
@@ -1014,62 +1223,26 @@ TEST_F(FPDFEditEmbedderTest, Bug1574) {
   EXPECT_TRUE(FPDF_SaveAsCopy(document(), this, 0));
 
   // Open the saved copy and render it.
-  ASSERT_TRUE(OpenSavedDocument());
-  FPDF_PAGE saved_page = LoadSavedPage(0);
+  ScopedSavedDoc saved_document = OpenScopedSavedDocument();
+  ASSERT_TRUE(saved_document);
+  ScopedSavedPage saved_page = LoadScopedSavedPage(0);
   ASSERT_TRUE(saved_page);
 
   {
-    ScopedFPDFBitmap saved_bitmap = RenderSavedPage(saved_page);
-    CompareBitmap(saved_bitmap.get(), 200, 300, original_checksum);
+    ScopedFPDFBitmap saved_bitmap = RenderSavedPage(saved_page.get());
+    CompareBitmapWithExpectationSuffix(saved_bitmap.get(), "bug_1574");
   }
-
-  CloseSavedPage(saved_page);
-  CloseSavedDocument();
 }
 
 TEST_F(FPDFEditEmbedderTest, Bug1893) {
   ASSERT_TRUE(OpenDocument("bug_1893.pdf"));
   ScopedPage page = LoadScopedPage(0);
   {
-    const char* original_checksum = []() {
-      if (CFX_DefaultRenderDevice::UseSkiaRenderer()) {
-#if BUILDFLAG(IS_WIN)
-        return "10c8257bb54b4431196d963d68d45f12";
-#elif BUILDFLAG(IS_APPLE)
-        return "c42eef2028cb86a0a8601d61707b126f";
-#else
-        return "d8be4379e729242785945458924318a3";
-#endif
-      }
-#if BUILDFLAG(IS_APPLE)
-      return "0964322399241618539b474dbf9d40c6";
-#else
-      return "c3672f206e47d98677401f1617ad56eb";
-#endif
-    }();
-
     ScopedFPDFBitmap bitmap = RenderLoadedPage(page.get());
-    CompareBitmap(bitmap.get(), 200, 300, original_checksum);
+    CompareBitmapWithExpectationSuffix(bitmap.get(), "bug_1893");
   }
 
   EXPECT_EQ(3, FPDFPage_CountObjects(page.get()));
-
-  const char* removed_checksum = []() {
-    if (CFX_DefaultRenderDevice::UseSkiaRenderer()) {
-#if BUILDFLAG(IS_WIN)
-      return "95484d03b9da898617f297b1429f7f84";
-#elif BUILDFLAG(IS_APPLE)
-      return "7222709eca0e8f72a66ce06283f7c10f";
-#else
-      return "4a02191e033dddeb2110d55af3f14544";
-#endif
-    }
-#if BUILDFLAG(IS_APPLE)
-    return "d0837f2b8809a5902d3c4219441fbafe";
-#else
-    return "e9c0cbd6adcb2151b4e36a61ab26a20a";
-#endif
-  }();
 
   // Remove the underline and regenerate the page content.
   {
@@ -1078,18 +1251,20 @@ TEST_F(FPDFEditEmbedderTest, Bug1893) {
     ASSERT_TRUE(FPDFPage_GenerateContent(page.get()));
 
     ScopedFPDFBitmap bitmap = RenderLoadedPage(page.get());
-    CompareBitmap(bitmap.get(), 200, 300, removed_checksum);
+    CompareBitmapWithExpectationSuffix(bitmap.get(),
+                                       "bug_1893_removed_underline");
   }
 
   ASSERT_TRUE(FPDF_SaveAsCopy(document(), this, 0));
 
   {
-    ASSERT_TRUE(OpenSavedDocument());
-    FPDF_PAGE saved_page = LoadSavedPage(0);
-    ScopedFPDFBitmap bitmap = RenderSavedPageWithFlags(saved_page, FPDF_ANNOT);
-    CompareBitmap(bitmap.get(), 200, 300, removed_checksum);
-    CloseSavedPage(saved_page);
-    CloseSavedDocument();
+    ScopedSavedDoc saved_document = OpenScopedSavedDocument();
+    ASSERT_TRUE(saved_document);
+    ScopedSavedPage saved_page = LoadScopedSavedPage(0);
+    ScopedFPDFBitmap bitmap =
+        RenderSavedPageWithFlags(saved_page.get(), FPDF_ANNOT);
+    CompareBitmapWithExpectationSuffix(bitmap.get(),
+                                       "bug_1893_removed_underline");
   }
 }
 
@@ -1102,7 +1277,8 @@ TEST_F(FPDFEditEmbedderTest, RemoveTextObject) {
   // Show what the original file looks like.
   {
     ScopedFPDFBitmap page_bitmap = RenderPage(page.get());
-    CompareBitmap(page_bitmap.get(), 200, 200, HelloWorldChecksum());
+    CompareBitmapWithExpectationSuffix(page_bitmap.get(),
+                                       pdfium::kHelloWorldPng);
   }
 
   // Check the initial state of the text page as well. `text_page` must be freed
@@ -1128,7 +1304,8 @@ TEST_F(FPDFEditEmbedderTest, RemoveTextObject) {
   // Verify the "Hello, world!" text is gone.
   {
     ScopedFPDFBitmap page_bitmap = RenderPage(page.get());
-    CompareBitmap(page_bitmap.get(), 200, 200, FirstRemovedChecksum());
+    CompareBitmapWithExpectationSuffix(page_bitmap.get(),
+                                       kHelloWorldRemovedHelloWorldPng);
   }
 
   // Create a new text page, which has updated results.
@@ -1143,12 +1320,13 @@ TEST_F(FPDFEditEmbedderTest, RemoveTextObject) {
   ASSERT_TRUE(FPDFPage_GenerateContent(page.get()));
   {
     ScopedFPDFBitmap page_bitmap = RenderPage(page.get());
-    CompareBitmap(page_bitmap.get(), 200, 200, FirstRemovedChecksum());
+    CompareBitmapWithExpectationSuffix(page_bitmap.get(),
+                                       kHelloWorldRemovedHelloWorldPng);
   }
 
   // Save the document and verify it after reloading.
   ASSERT_TRUE(FPDF_SaveAsCopy(document(), this, 0));
-  VerifySavedDocument(200, 200, FirstRemovedChecksum());
+  VerifySavedDocumentWithExpectationSuffix(kHelloWorldRemovedHelloWorldPng);
 
   // Verify removed/renamed resources are no longer there.
   EXPECT_THAT(GetString(), Not(HasSubstr("/F1")));
@@ -1168,9 +1346,9 @@ TEST_F(FPDFEditEmbedderTest,
   // Show what the original file looks like.
   {
     ScopedFPDFBitmap page1_bitmap = RenderPage(page1.get());
-    CompareBitmap(page1_bitmap.get(), 200, 200, HelloWorldChecksum());
+    CompareBitmapWithExpectationSuffix(page1_bitmap.get(), kHelloWorldPng);
     ScopedFPDFBitmap page2_bitmap = RenderPage(page2.get());
-    CompareBitmap(page2_bitmap.get(), 200, 200, HelloWorldChecksum());
+    CompareBitmapWithExpectationSuffix(page2_bitmap.get(), kHelloWorldPng);
   }
 
   // Get the "Hello, world!" text object from page 1 and remove it.
@@ -1186,31 +1364,31 @@ TEST_F(FPDFEditEmbedderTest,
   // Verify the "Hello, world!" text is gone from page 1.
   {
     ScopedFPDFBitmap page1_bitmap = RenderPage(page1.get());
-    CompareBitmap(page1_bitmap.get(), 200, 200, FirstRemovedChecksum());
+    CompareBitmapWithExpectationSuffix(page1_bitmap.get(),
+                                       kHelloWorldRemovedHelloWorldPng);
     ScopedFPDFBitmap page2_bitmap = RenderPage(page2.get());
-    CompareBitmap(page2_bitmap.get(), 200, 200, HelloWorldChecksum());
+    CompareBitmapWithExpectationSuffix(page2_bitmap.get(), kHelloWorldPng);
   }
 
   // Verify the rendering again after calling FPDFPage_GenerateContent().
   ASSERT_TRUE(FPDFPage_GenerateContent(page1.get()));
   {
     ScopedFPDFBitmap page1_bitmap = RenderPage(page1.get());
-    CompareBitmap(page1_bitmap.get(), 200, 200, FirstRemovedChecksum());
+    CompareBitmapWithExpectationSuffix(page1_bitmap.get(),
+                                       kHelloWorldRemovedHelloWorldPng);
     ScopedFPDFBitmap page2_bitmap = RenderPage(page2.get());
-    CompareBitmap(page2_bitmap.get(), 200, 200, HelloWorldChecksum());
+    CompareBitmapWithExpectationSuffix(page2_bitmap.get(), kHelloWorldPng);
   }
 
   // Save the document and verify it after reloading.
   ASSERT_TRUE(FPDF_SaveAsCopy(document(), this, 0));
-  ASSERT_TRUE(OpenSavedDocument());
-  FPDF_PAGE saved_page1 = LoadSavedPage(0);
-  VerifySavedRendering(saved_page1, 200, 200, FirstRemovedChecksum());
-  CloseSavedPage(saved_page1);
-  FPDF_PAGE saved_page2 = LoadSavedPage(1);
-  VerifySavedRendering(saved_page2, 200, 200, HelloWorldChecksum());
-  CloseSavedPage(saved_page2);
-  CloseSavedDocument();
-
+  ScopedSavedDoc saved_document = OpenScopedSavedDocument();
+  ASSERT_TRUE(saved_document);
+  ScopedSavedPage saved_page1 = LoadScopedSavedPage(0);
+  VerifySavedRenderingWithExpectationSuffix(saved_page1.get(),
+                                            kHelloWorldRemovedHelloWorldPng);
+  ScopedSavedPage saved_page2 = LoadScopedSavedPage(1);
+  VerifySavedRenderingWithExpectationSuffix(saved_page2.get(), kHelloWorldPng);
   std::vector<std::string> split_saved_data = StringSplit(GetString(), '\n');
   // Verify removed/renamed resources are in the save PDF the correct number of
   // times.
@@ -1231,9 +1409,9 @@ TEST_F(FPDFEditEmbedderTest,
   // Show what the original file looks like.
   {
     ScopedFPDFBitmap page1_bitmap = RenderPage(page1.get());
-    CompareBitmap(page1_bitmap.get(), 200, 200, HelloWorldChecksum());
+    CompareBitmapWithExpectationSuffix(page1_bitmap.get(), kHelloWorldPng);
     ScopedFPDFBitmap page2_bitmap = RenderPage(page2.get());
-    CompareBitmap(page2_bitmap.get(), 200, 200, HelloWorldChecksum());
+    CompareBitmapWithExpectationSuffix(page2_bitmap.get(), kHelloWorldPng);
   }
 
   // Get the "Hello, world!" text object from page 1 and remove it.
@@ -1249,30 +1427,31 @@ TEST_F(FPDFEditEmbedderTest,
   // Verify the "Hello, world!" text is gone from page 1.
   {
     ScopedFPDFBitmap page1_bitmap = RenderPage(page1.get());
-    CompareBitmap(page1_bitmap.get(), 200, 200, FirstRemovedChecksum());
+    CompareBitmapWithExpectationSuffix(page1_bitmap.get(),
+                                       kHelloWorldRemovedHelloWorldPng);
     ScopedFPDFBitmap page2_bitmap = RenderPage(page2.get());
-    CompareBitmap(page2_bitmap.get(), 200, 200, HelloWorldChecksum());
+    CompareBitmapWithExpectationSuffix(page2_bitmap.get(), kHelloWorldPng);
   }
 
   // Verify the rendering again after calling FPDFPage_GenerateContent().
   ASSERT_TRUE(FPDFPage_GenerateContent(page1.get()));
   {
     ScopedFPDFBitmap page1_bitmap = RenderPage(page1.get());
-    CompareBitmap(page1_bitmap.get(), 200, 200, FirstRemovedChecksum());
+    CompareBitmapWithExpectationSuffix(page1_bitmap.get(),
+                                       kHelloWorldRemovedHelloWorldPng);
     ScopedFPDFBitmap page2_bitmap = RenderPage(page2.get());
-    CompareBitmap(page2_bitmap.get(), 200, 200, HelloWorldChecksum());
+    CompareBitmapWithExpectationSuffix(page2_bitmap.get(), kHelloWorldPng);
   }
 
   // Save the document and verify it after reloading.
   ASSERT_TRUE(FPDF_SaveAsCopy(document(), this, 0));
-  ASSERT_TRUE(OpenSavedDocument());
-  FPDF_PAGE saved_page1 = LoadSavedPage(0);
-  VerifySavedRendering(saved_page1, 200, 200, FirstRemovedChecksum());
-  CloseSavedPage(saved_page1);
-  FPDF_PAGE saved_page2 = LoadSavedPage(1);
-  VerifySavedRendering(saved_page2, 200, 200, HelloWorldChecksum());
-  CloseSavedPage(saved_page2);
-  CloseSavedDocument();
+  ScopedSavedDoc saved_document = OpenScopedSavedDocument();
+  ASSERT_TRUE(saved_document);
+  ScopedSavedPage saved_page1 = LoadScopedSavedPage(0);
+  VerifySavedRenderingWithExpectationSuffix(saved_page1.get(),
+                                            kHelloWorldRemovedHelloWorldPng);
+  ScopedSavedPage saved_page2 = LoadScopedSavedPage(1);
+  VerifySavedRenderingWithExpectationSuffix(saved_page2.get(), kHelloWorldPng);
 }
 
 TEST_F(FPDFEditEmbedderTest, RemoveTextObjectWithTwoPagesSharingResourcesDict) {
@@ -1286,9 +1465,9 @@ TEST_F(FPDFEditEmbedderTest, RemoveTextObjectWithTwoPagesSharingResourcesDict) {
   // Show what the original file looks like.
   {
     ScopedFPDFBitmap page1_bitmap = RenderPage(page1.get());
-    CompareBitmap(page1_bitmap.get(), 200, 200, HelloWorldChecksum());
+    CompareBitmapWithExpectationSuffix(page1_bitmap.get(), kHelloWorldPng);
     ScopedFPDFBitmap page2_bitmap = RenderPage(page2.get());
-    CompareBitmap(page2_bitmap.get(), 200, 200, HelloWorldChecksum());
+    CompareBitmapWithExpectationSuffix(page2_bitmap.get(), kHelloWorldPng);
   }
 
   // Get the "Hello, world!" text object from page 1 and remove it.
@@ -1304,30 +1483,31 @@ TEST_F(FPDFEditEmbedderTest, RemoveTextObjectWithTwoPagesSharingResourcesDict) {
   // Verify the "Hello, world!" text is gone from page 1
   {
     ScopedFPDFBitmap page1_bitmap = RenderPage(page1.get());
-    CompareBitmap(page1_bitmap.get(), 200, 200, FirstRemovedChecksum());
+    CompareBitmapWithExpectationSuffix(page1_bitmap.get(),
+                                       kHelloWorldRemovedHelloWorldPng);
     ScopedFPDFBitmap page2_bitmap = RenderPage(page2.get());
-    CompareBitmap(page2_bitmap.get(), 200, 200, HelloWorldChecksum());
+    CompareBitmapWithExpectationSuffix(page2_bitmap.get(), kHelloWorldPng);
   }
 
   // Verify the rendering again after calling FPDFPage_GenerateContent().
   ASSERT_TRUE(FPDFPage_GenerateContent(page1.get()));
   {
     ScopedFPDFBitmap page1_bitmap = RenderPage(page1.get());
-    CompareBitmap(page1_bitmap.get(), 200, 200, FirstRemovedChecksum());
+    CompareBitmapWithExpectationSuffix(page1_bitmap.get(),
+                                       kHelloWorldRemovedHelloWorldPng);
     ScopedFPDFBitmap page2_bitmap = RenderPage(page2.get());
-    CompareBitmap(page2_bitmap.get(), 200, 200, HelloWorldChecksum());
+    CompareBitmapWithExpectationSuffix(page2_bitmap.get(), kHelloWorldPng);
   }
 
   // Save the document and verify it after reloading.
   ASSERT_TRUE(FPDF_SaveAsCopy(document(), this, 0));
-  ASSERT_TRUE(OpenSavedDocument());
-  FPDF_PAGE saved_page1 = LoadSavedPage(0);
-  VerifySavedRendering(saved_page1, 200, 200, FirstRemovedChecksum());
-  CloseSavedPage(saved_page1);
-  FPDF_PAGE saved_page2 = LoadSavedPage(1);
-  VerifySavedRendering(saved_page2, 200, 200, HelloWorldChecksum());
-  CloseSavedPage(saved_page2);
-  CloseSavedDocument();
+  ScopedSavedDoc saved_document = OpenScopedSavedDocument();
+  ASSERT_TRUE(saved_document);
+  ScopedSavedPage saved_page1 = LoadScopedSavedPage(0);
+  VerifySavedRenderingWithExpectationSuffix(saved_page1.get(),
+                                            kHelloWorldRemovedHelloWorldPng);
+  ScopedSavedPage saved_page2 = LoadScopedSavedPage(1);
+  VerifySavedRenderingWithExpectationSuffix(saved_page2.get(), kHelloWorldPng);
 }
 
 void CheckMarkCounts(FPDF_PAGE page,
@@ -1463,28 +1643,9 @@ TEST_F(FPDFEditEmbedderTest, RemoveMarkedObjectsPrime) {
 
   // Show what the original file looks like.
   {
-    const char* original_checksum = []() {
-      if (CFX_DefaultRenderDevice::UseSkiaRenderer()) {
-#if BUILDFLAG(IS_WIN)
-        return "cefa45d13f92fb761251661a2c889157";
-#elif BUILDFLAG(IS_APPLE)
-        return "b2044dc5b49fdca723d74bd6277df689";
-#else
-        return "efc2206b313fff03be8e701907322b06";
-#endif
-      }
-#if BUILDFLAG(IS_APPLE)
-#ifdef ARCH_CPU_ARM64
-      return "401858d37db450bfd3f9458ac490eb08";
-#else
-      return "7c898d207b5f9bc7843d4ef93349bf71";
-#endif  // ARCH_CPU_ARM64
-#else
-      return "3d5a3de53d5866044c2b6bf339742c97";
-#endif  // BUILDFLAG(IS_APPLE)
-    }();
     ScopedFPDFBitmap page_bitmap = RenderPage(page.get());
-    CompareBitmap(page_bitmap.get(), 200, 200, original_checksum);
+    CompareBitmapWithExpectationSuffix(page_bitmap.get(),
+                                       "text_in_page_marked");
   }
 
   static constexpr int expected_object_count = 19;
@@ -1514,56 +1675,17 @@ TEST_F(FPDFEditEmbedderTest, RemoveMarkedObjectsPrime) {
 
   // Remove all objects marked with "Prime".
   for (FPDF_PAGEOBJECT page_object : primes) {
+    ScopedFPDFPageObject page_object_deleter(page_object);
     EXPECT_TRUE(FPDFPage_RemoveObject(page.get(), page_object));
-    FPDFPageObj_Destroy(page_object);
   }
 
+  static constexpr char kTextInPageMarkedNonPrimesPng[] =
+      "text_in_page_marked_non_primes";
   EXPECT_EQ(11, FPDFPage_CountObjects(page.get()));
-  const char* non_primes_checksum = []() {
-    if (CFX_DefaultRenderDevice::UseSkiaRenderer()) {
-#if BUILDFLAG(IS_WIN)
-      return "690c7d4c7850fbe726c2299208425f4f";
-#elif BUILDFLAG(IS_APPLE)
-      return "427228e73125ede1050a641cd9b9c8ec";
-#else
-      return "10a6558c9e40ea837922e6f2882a2d57";
-#endif
-    }
-#if BUILDFLAG(IS_APPLE)
-#ifdef ARCH_CPU_ARM64
-    return "6a1e31ffe451997946e449250b97d5b2";
-#else
-    return "727b1ea388b2374270f21d35d1fae70e";
-#endif  // ARCH_CPU_ARM64
-#else
-    return "bc8623c052f12376c3d8dd09a6cd27df";
-#endif  // BUILDFLAG(IS_APPLE)
-  }();
-  // TODO(thestig): Should `non_primes_checksum` and
-  // `non_primes_after_save_checksum` be merged together?
-  const char* non_primes_after_save_checksum = []() {
-    if (CFX_DefaultRenderDevice::UseSkiaRenderer()) {
-#if BUILDFLAG(IS_WIN)
-      return "690c7d4c7850fbe726c2299208425f4f";
-#elif BUILDFLAG(IS_APPLE)
-      return "427228e73125ede1050a641cd9b9c8ec";
-#else
-      return "10a6558c9e40ea837922e6f2882a2d57";
-#endif
-    }
-#if BUILDFLAG(IS_APPLE)
-#ifdef ARCH_CPU_ARM64
-    return "d250bee3658c74e5d74729a09cbd80cd";
-#else
-    return "727b1ea388b2374270f21d35d1fae70e";
-#endif  // ARCH_CPU_ARM64
-#else
-    return "bc8623c052f12376c3d8dd09a6cd27df";
-#endif  // BUILDFLAG(IS_APPLE)
-  }();
   {
     ScopedFPDFBitmap page_bitmap = RenderPage(page.get());
-    CompareBitmap(page_bitmap.get(), 200, 200, non_primes_checksum);
+    CompareBitmapWithExpectationSuffix(page_bitmap.get(),
+                                       kTextInPageMarkedNonPrimesPng);
   }
 
   // Save the file.
@@ -1571,18 +1693,17 @@ TEST_F(FPDFEditEmbedderTest, RemoveMarkedObjectsPrime) {
   EXPECT_TRUE(FPDF_SaveAsCopy(document(), this, 0));
 
   // Re-open the file and check the prime marks are not there anymore.
-  ASSERT_TRUE(OpenSavedDocument());
-  FPDF_PAGE saved_page = LoadSavedPage(0);
+  ScopedSavedDoc saved_document = OpenScopedSavedDocument();
+  ASSERT_TRUE(saved_document);
+  ScopedSavedPage saved_page = LoadScopedSavedPage(0);
   ASSERT_TRUE(saved_page);
-  EXPECT_EQ(11, FPDFPage_CountObjects(saved_page));
+  EXPECT_EQ(11, FPDFPage_CountObjects(saved_page.get()));
 
   {
-    ScopedFPDFBitmap page_bitmap = RenderPage(saved_page);
-    CompareBitmap(page_bitmap.get(), 200, 200, non_primes_after_save_checksum);
+    ScopedFPDFBitmap page_bitmap = RenderPage(saved_page.get());
+    CompareBitmapWithExpectationSuffix(page_bitmap.get(),
+                                       kTextInPageMarkedNonPrimesPng);
   }
-
-  CloseSavedPage(saved_page);
-  CloseSavedDocument();
 }
 
 TEST_F(FPDFEditEmbedderTest, RemoveMarks) {
@@ -1627,14 +1748,12 @@ TEST_F(FPDFEditEmbedderTest, RemoveMarks) {
   EXPECT_TRUE(FPDF_SaveAsCopy(document(), this, 0));
 
   // Re-open the file and check the prime marks are not there anymore.
-  ASSERT_TRUE(OpenSavedDocument());
-  FPDF_PAGE saved_page = LoadSavedPage(0);
+  ScopedSavedDoc saved_document = OpenScopedSavedDocument();
+  ASSERT_TRUE(saved_document);
+  ScopedSavedPage saved_page = LoadScopedSavedPage(0);
   ASSERT_TRUE(saved_page);
 
-  CheckMarkCounts(saved_page, 1, kExpectedObjectCount, 0, 4, 9, 1);
-
-  CloseSavedPage(saved_page);
-  CloseSavedDocument();
+  CheckMarkCounts(saved_page.get(), 1, kExpectedObjectCount, 0, 4, 9, 1);
 }
 
 TEST_F(FPDFEditEmbedderTest, RemoveMarkParam) {
@@ -1682,13 +1801,14 @@ TEST_F(FPDFEditEmbedderTest, RemoveMarkParam) {
   EXPECT_TRUE(FPDF_SaveAsCopy(document(), this, 0));
 
   // Re-open the file and check the "Factor" parameters are still gone.
-  ASSERT_TRUE(OpenSavedDocument());
-  FPDF_PAGE saved_page = LoadSavedPage(0);
+  ScopedSavedDoc saved_document = OpenScopedSavedDocument();
+  ASSERT_TRUE(saved_document);
+  ScopedSavedPage saved_page = LoadScopedSavedPage(0);
   ASSERT_TRUE(saved_page);
 
   size_t square_count = 0;
   for (int i = 0; i < kExpectedObjectCount; ++i) {
-    FPDF_PAGEOBJECT page_object = FPDFPage_GetObject(saved_page, i);
+    FPDF_PAGEOBJECT page_object = FPDFPage_GetObject(saved_page.get(), i);
 
     int mark_count = FPDFPageObj_CountMarks(page_object);
     for (int j = 0; j < mark_count; ++j) {
@@ -1714,9 +1834,6 @@ TEST_F(FPDFEditEmbedderTest, RemoveMarkParam) {
 
   // Verify the parameters are gone, but the marks are not.
   EXPECT_EQ(4u, square_count);
-
-  CloseSavedPage(saved_page);
-  CloseSavedDocument();
 }
 
 TEST_F(FPDFEditEmbedderTest, MaintainMarkedObjects) {
@@ -1730,23 +1847,22 @@ TEST_F(FPDFEditEmbedderTest, MaintainMarkedObjects) {
   CheckMarkCounts(page.get(), 1, 19, 8, 4, 9, 1);
 
   // Remove first page object.
-  FPDF_PAGEOBJECT page_object = FPDFPage_GetObject(page.get(), 0);
-  EXPECT_TRUE(FPDFPage_RemoveObject(page.get(), page_object));
-  FPDFPageObj_Destroy(page_object);
+  {
+    ScopedFPDFPageObject page_object(FPDFPage_GetObject(page.get(), 0));
+    EXPECT_TRUE(FPDFPage_RemoveObject(page.get(), page_object.get()));
+  }
 
   CheckMarkCounts(page.get(), 2, 18, 8, 3, 9, 1);
 
   EXPECT_TRUE(FPDFPage_GenerateContent(page.get()));
   EXPECT_TRUE(FPDF_SaveAsCopy(document(), this, 0));
 
-  ASSERT_TRUE(OpenSavedDocument());
-  FPDF_PAGE saved_page = LoadSavedPage(0);
+  ScopedSavedDoc saved_document = OpenScopedSavedDocument();
+  ASSERT_TRUE(saved_document);
+  ScopedSavedPage saved_page = LoadScopedSavedPage(0);
   ASSERT_TRUE(saved_page);
 
-  CheckMarkCounts(saved_page, 2, 18, 8, 3, 9, 1);
-
-  CloseSavedPage(saved_page);
-  CloseSavedDocument();
+  CheckMarkCounts(saved_page.get(), 2, 18, 8, 3, 9, 1);
 }
 
 TEST_F(FPDFEditEmbedderTest, MaintainIndirectMarkedObjects) {
@@ -1760,23 +1876,22 @@ TEST_F(FPDFEditEmbedderTest, MaintainIndirectMarkedObjects) {
   CheckMarkCounts(page.get(), 1, 19, 8, 4, 9, 1);
 
   // Remove first page object.
-  FPDF_PAGEOBJECT page_object = FPDFPage_GetObject(page.get(), 0);
-  EXPECT_TRUE(FPDFPage_RemoveObject(page.get(), page_object));
-  FPDFPageObj_Destroy(page_object);
+  {
+    ScopedFPDFPageObject page_object(FPDFPage_GetObject(page.get(), 0));
+    EXPECT_TRUE(FPDFPage_RemoveObject(page.get(), page_object.get()));
+  }
 
   CheckMarkCounts(page.get(), 2, 18, 8, 3, 9, 1);
 
   EXPECT_TRUE(FPDFPage_GenerateContent(page.get()));
   EXPECT_TRUE(FPDF_SaveAsCopy(document(), this, 0));
 
-  ASSERT_TRUE(OpenSavedDocument());
-  FPDF_PAGE saved_page = LoadSavedPage(0);
+  ScopedSavedDoc saved_document = OpenScopedSavedDocument();
+  ASSERT_TRUE(saved_document);
+  ScopedSavedPage saved_page = LoadScopedSavedPage(0);
   ASSERT_TRUE(saved_page);
 
-  CheckMarkCounts(saved_page, 2, 18, 8, 3, 9, 1);
-
-  CloseSavedPage(saved_page);
-  CloseSavedDocument();
+  CheckMarkCounts(saved_page.get(), 2, 18, 8, 3, 9, 1);
 }
 
 TEST_F(FPDFEditEmbedderTest, RemoveExistingPageObject) {
@@ -1787,9 +1902,11 @@ TEST_F(FPDFEditEmbedderTest, RemoveExistingPageObject) {
 
   // Get the "Hello, world!" text object and remove it.
   ASSERT_EQ(2, FPDFPage_CountObjects(page.get()));
-  FPDF_PAGEOBJECT page_object = FPDFPage_GetObject(page.get(), 0);
-  ASSERT_TRUE(page_object);
-  EXPECT_TRUE(FPDFPage_RemoveObject(page.get(), page_object));
+  {
+    ScopedFPDFPageObject page_object(FPDFPage_GetObject(page.get(), 0));
+    ASSERT_TRUE(page_object);
+    EXPECT_TRUE(FPDFPage_RemoveObject(page.get(), page_object.get()));
+  }
 
   // Verify the "Hello, world!" text is gone.
   ASSERT_EQ(1, FPDFPage_CountObjects(page.get()));
@@ -1797,15 +1914,13 @@ TEST_F(FPDFEditEmbedderTest, RemoveExistingPageObject) {
   // Save the file
   EXPECT_TRUE(FPDFPage_GenerateContent(page.get()));
   EXPECT_TRUE(FPDF_SaveAsCopy(document(), this, 0));
-  FPDFPageObj_Destroy(page_object);
 
   // Re-open the file and check the page object count is still 1.
-  ASSERT_TRUE(OpenSavedDocument());
-  FPDF_PAGE saved_page = LoadSavedPage(0);
+  ScopedSavedDoc saved_document = OpenScopedSavedDocument();
+  ASSERT_TRUE(saved_document);
+  ScopedSavedPage saved_page = LoadScopedSavedPage(0);
   ASSERT_TRUE(saved_page);
-  EXPECT_EQ(1, FPDFPage_CountObjects(saved_page));
-  CloseSavedPage(saved_page);
-  CloseSavedDocument();
+  EXPECT_EQ(1, FPDFPage_CountObjects(saved_page.get()));
 }
 
 TEST_F(FPDFEditEmbedderTest, RemoveExistingPageObjectSplitStreamsNotLonely) {
@@ -1817,51 +1932,38 @@ TEST_F(FPDFEditEmbedderTest, RemoveExistingPageObjectSplitStreamsNotLonely) {
   // Get the "Hello, world!" text object and remove it. There is another object
   // in the same stream that says "Goodbye, world!"
   ASSERT_EQ(3, FPDFPage_CountObjects(page.get()));
-  FPDF_PAGEOBJECT page_object = FPDFPage_GetObject(page.get(), 0);
-  ASSERT_TRUE(page_object);
-  EXPECT_TRUE(FPDFPage_RemoveObject(page.get(), page_object));
+  {
+    ScopedFPDFPageObject page_object(FPDFPage_GetObject(page.get(), 0));
+    ASSERT_TRUE(page_object);
+    EXPECT_TRUE(FPDFPage_RemoveObject(page.get(), page_object.get()));
+  }
 
   // Verify the "Hello, world!" text is gone.
+  static constexpr char kHelloWorldSplitStreamsRemovedHelloWorldPng[] =
+      "hello_world_split_streams_removed_hello_world";
   ASSERT_EQ(2, FPDFPage_CountObjects(page.get()));
-  const char* hello_removed_checksum = []() {
-    if (CFX_DefaultRenderDevice::UseSkiaRenderer()) {
-#if BUILDFLAG(IS_WIN)
-      return "48b5524e20e942d2a8f7e15611968cc7";
-#elif BUILDFLAG(IS_APPLE)
-      return "5b9d1dee233eb9d51e23a36c6c631443";
-#else
-      return "204c11472f5b93719487de7b9c1b1c93";
-#endif
-    }
-#if BUILDFLAG(IS_APPLE)
-    return "5508c2f06d104050f74f655693e38c2c";
-#else
-    return "a8cd82499cf744e0862ca468c9d4ceb8";
-#endif
-  }();
   {
     ScopedFPDFBitmap page_bitmap = RenderPage(page.get());
-    CompareBitmap(page_bitmap.get(), 200, 200, hello_removed_checksum);
+    CompareBitmapWithExpectationSuffix(
+        page_bitmap.get(), kHelloWorldSplitStreamsRemovedHelloWorldPng);
   }
 
   // Save the file
   EXPECT_TRUE(FPDFPage_GenerateContent(page.get()));
   EXPECT_TRUE(FPDF_SaveAsCopy(document(), this, 0));
-  FPDFPageObj_Destroy(page_object);
 
   // Re-open the file and check the page object count is still 2.
-  ASSERT_TRUE(OpenSavedDocument());
-  FPDF_PAGE saved_page = LoadSavedPage(0);
+  ScopedSavedDoc saved_document = OpenScopedSavedDocument();
+  ASSERT_TRUE(saved_document);
+  ScopedSavedPage saved_page = LoadScopedSavedPage(0);
   ASSERT_TRUE(saved_page);
 
-  EXPECT_EQ(2, FPDFPage_CountObjects(saved_page));
+  EXPECT_EQ(2, FPDFPage_CountObjects(saved_page.get()));
   {
-    ScopedFPDFBitmap page_bitmap = RenderPage(saved_page);
-    CompareBitmap(page_bitmap.get(), 200, 200, hello_removed_checksum);
+    ScopedFPDFBitmap page_bitmap = RenderPage(saved_page.get());
+    CompareBitmapWithExpectationSuffix(
+        page_bitmap.get(), kHelloWorldSplitStreamsRemovedHelloWorldPng);
   }
-
-  CloseSavedPage(saved_page);
-  CloseSavedDocument();
 }
 
 TEST_F(FPDFEditEmbedderTest, RemoveExistingPageObjectSplitStreamsLonely) {
@@ -1873,35 +1975,34 @@ TEST_F(FPDFEditEmbedderTest, RemoveExistingPageObjectSplitStreamsLonely) {
   // Get the "Greetings, world!" text object and remove it. This is the only
   // object in the stream.
   ASSERT_EQ(3, FPDFPage_CountObjects(page.get()));
-  FPDF_PAGEOBJECT page_object = FPDFPage_GetObject(page.get(), 2);
-  ASSERT_TRUE(page_object);
-  EXPECT_TRUE(FPDFPage_RemoveObject(page.get(), page_object));
+  {
+    ScopedFPDFPageObject page_object(FPDFPage_GetObject(page.get(), 2));
+    ASSERT_TRUE(page_object);
+    EXPECT_TRUE(FPDFPage_RemoveObject(page.get(), page_object.get()));
+  }
 
   // Verify the "Greetings, world!" text is gone.
   ASSERT_EQ(2, FPDFPage_CountObjects(page.get()));
   {
     ScopedFPDFBitmap page_bitmap = RenderPage(page.get());
-    CompareBitmap(page_bitmap.get(), 200, 200, HelloWorldChecksum());
+    CompareBitmapWithExpectationSuffix(page_bitmap.get(), kHelloWorldPng);
   }
 
   // Save the file
   EXPECT_TRUE(FPDFPage_GenerateContent(page.get()));
   EXPECT_TRUE(FPDF_SaveAsCopy(document(), this, 0));
-  FPDFPageObj_Destroy(page_object);
 
   // Re-open the file and check the page object count is still 2.
-  ASSERT_TRUE(OpenSavedDocument());
-  FPDF_PAGE saved_page = LoadSavedPage(0);
+  ScopedSavedDoc saved_document = OpenScopedSavedDocument();
+  ASSERT_TRUE(saved_document);
+  ScopedSavedPage saved_page = LoadScopedSavedPage(0);
   ASSERT_TRUE(saved_page);
 
-  EXPECT_EQ(2, FPDFPage_CountObjects(saved_page));
+  EXPECT_EQ(2, FPDFPage_CountObjects(saved_page.get()));
   {
-    ScopedFPDFBitmap page_bitmap = RenderPage(saved_page);
-    CompareBitmap(page_bitmap.get(), 200, 200, HelloWorldChecksum());
+    ScopedFPDFBitmap page_bitmap = RenderPage(saved_page.get());
+    CompareBitmapWithExpectationSuffix(page_bitmap.get(), kHelloWorldPng);
   }
-
-  CloseSavedPage(saved_page);
-  CloseSavedDocument();
 }
 
 TEST_F(FPDFEditEmbedderTest, GetContentStream) {
@@ -1950,8 +2051,8 @@ TEST_F(FPDFEditEmbedderTest, RemoveAllFromStream) {
 
     // Empty content stream 1.
     if (cpdf_page_object->GetContentStream() == 1) {
+      ScopedFPDFPageObject page_object_deleter(page_object);
       EXPECT_TRUE(FPDFPage_RemoveObject(page.get(), page_object));
-      FPDFPageObj_Destroy(page_object);
     }
   }
 
@@ -1989,29 +2090,12 @@ TEST_F(FPDFEditEmbedderTest, RemoveAllFromStream) {
     }
   }
 
-  const char* stream1_removed_checksum = []() {
-    if (CFX_DefaultRenderDevice::UseSkiaRenderer()) {
-#if BUILDFLAG(IS_WIN)
-      return "d7e6debf2dc02de449860ee8012a18d2";
-#elif BUILDFLAG(IS_APPLE)
-      return "b26ac6d9bef9c756a19a9aafc60709bd";
-#else
-      return "0b3ef335b8d86a3f9d609368b9d075e0";
-#endif
-    }
-#if BUILDFLAG(IS_APPLE)
-#if ARCH_CPU_ARM64
-    return "a47297bbcfa01e27891eeb52375b6f9e";
-#else
-    return "1c1d478b59e3e63813f0f56124564f48";
-#endif  // ARCH_CPU_ARM64
-#else
-    return "b474826df1acedb05c7b82e1e49e64a6";
-#endif  // BUILDFLAG(IS_APPLE)
-  }();
+  static constexpr char kSplitStreamsRemovedStream1Png[] =
+      "split_streams_removed_stream1";
   {
     ScopedFPDFBitmap page_bitmap = RenderPage(page.get());
-    CompareBitmap(page_bitmap.get(), 200, 200, stream1_removed_checksum);
+    CompareBitmapWithExpectationSuffix(page_bitmap.get(),
+                                       kSplitStreamsRemovedStream1Png);
   }
 
   // Save the file
@@ -2019,15 +2103,16 @@ TEST_F(FPDFEditEmbedderTest, RemoveAllFromStream) {
 
   // Re-open the file and check the page object count is still 16, and that
   // content stream 1 was removed.
-  ASSERT_TRUE(OpenSavedDocument());
-  FPDF_PAGE saved_page = LoadSavedPage(0);
+  ScopedSavedDoc saved_document = OpenScopedSavedDocument();
+  ASSERT_TRUE(saved_document);
+  ScopedSavedPage saved_page = LoadScopedSavedPage(0);
   ASSERT_TRUE(saved_page);
 
   // Content stream 0: page objects 0-14.
   // Content stream 1: page object 15.
-  EXPECT_EQ(16, FPDFPage_CountObjects(saved_page));
+  EXPECT_EQ(16, FPDFPage_CountObjects(saved_page.get()));
   for (int i = 0; i < 16; i++) {
-    FPDF_PAGEOBJECT page_object = FPDFPage_GetObject(saved_page, i);
+    FPDF_PAGEOBJECT page_object = FPDFPage_GetObject(saved_page.get(), i);
     ASSERT_TRUE(page_object);
     CPDF_PageObject* cpdf_page_object =
         CPDFPageObjectFromFPDFPageObject(page_object);
@@ -2039,12 +2124,10 @@ TEST_F(FPDFEditEmbedderTest, RemoveAllFromStream) {
   }
 
   {
-    ScopedFPDFBitmap page_bitmap = RenderPage(saved_page);
-    CompareBitmap(page_bitmap.get(), 200, 200, stream1_removed_checksum);
+    ScopedFPDFBitmap page_bitmap = RenderPage(saved_page.get());
+    CompareBitmapWithExpectationSuffix(page_bitmap.get(),
+                                       kSplitStreamsRemovedStream1Png);
   }
-
-  CloseSavedPage(saved_page);
-  CloseSavedDocument();
 }
 
 TEST_F(FPDFEditEmbedderTest, RemoveAllFromSingleStream) {
@@ -2059,13 +2142,12 @@ TEST_F(FPDFEditEmbedderTest, RemoveAllFromSingleStream) {
   // Loop backwards because objects will being removed, which shifts the indexes
   // after the removed position.
   for (int i = 1; i >= 0; i--) {
-    FPDF_PAGEOBJECT page_object = FPDFPage_GetObject(page.get(), i);
+    ScopedFPDFPageObject page_object(FPDFPage_GetObject(page.get(), i));
     ASSERT_TRUE(page_object);
     CPDF_PageObject* cpdf_page_object =
-        CPDFPageObjectFromFPDFPageObject(page_object);
+        CPDFPageObjectFromFPDFPageObject(page_object.get());
     ASSERT_EQ(0, cpdf_page_object->GetContentStream());
-    ASSERT_TRUE(FPDFPage_RemoveObject(page.get(), page_object));
-    FPDFPageObj_Destroy(page_object);
+    ASSERT_TRUE(FPDFPage_RemoveObject(page.get(), page_object.get()));
   }
 
   // No more objects in the stream
@@ -2079,25 +2161,23 @@ TEST_F(FPDFEditEmbedderTest, RemoveAllFromSingleStream) {
 
   {
     ScopedFPDFBitmap page_bitmap = RenderPage(page.get());
-    CompareBitmap(page_bitmap.get(), 200, 200, kBlankPage200By200Checksum);
+    CompareBitmap(page_bitmap.get(), kBlankPage200x200Png);
   }
 
   // Save the file
   EXPECT_TRUE(FPDF_SaveAsCopy(document(), this, 0));
 
   // Re-open the file and check the page object count is still 0.
-  ASSERT_TRUE(OpenSavedDocument());
-  FPDF_PAGE saved_page = LoadSavedPage(0);
+  ScopedSavedDoc saved_document = OpenScopedSavedDocument();
+  ASSERT_TRUE(saved_document);
+  ScopedSavedPage saved_page = LoadScopedSavedPage(0);
   ASSERT_TRUE(saved_page);
 
-  EXPECT_EQ(0, FPDFPage_CountObjects(saved_page));
+  EXPECT_EQ(0, FPDFPage_CountObjects(saved_page.get()));
   {
-    ScopedFPDFBitmap page_bitmap = RenderPage(saved_page);
-    CompareBitmap(page_bitmap.get(), 200, 200, kBlankPage200By200Checksum);
+    ScopedFPDFBitmap page_bitmap = RenderPage(saved_page.get());
+    CompareBitmap(page_bitmap.get(), kBlankPage200x200Png);
   }
-
-  CloseSavedPage(saved_page);
-  CloseSavedDocument();
 }
 
 TEST_F(FPDFEditEmbedderTest, RemoveFirstFromSingleStream) {
@@ -2110,19 +2190,22 @@ TEST_F(FPDFEditEmbedderTest, RemoveFirstFromSingleStream) {
   ASSERT_EQ(2, FPDFPage_CountObjects(page.get()));
 
   // Remove first object.
+  {
+    FPDF_PAGEOBJECT page_object = FPDFPage_GetObject(page.get(), 0);
+    ASSERT_TRUE(page_object);
+    CPDF_PageObject* cpdf_page_object =
+        CPDFPageObjectFromFPDFPageObject(page_object);
+    ASSERT_EQ(0, cpdf_page_object->GetContentStream());
+    ScopedFPDFPageObject page_object_deleter(page_object);
+    ASSERT_TRUE(FPDFPage_RemoveObject(page.get(), page_object));
+  }
+
+  // One object left in the stream.
+  ASSERT_EQ(1, FPDFPage_CountObjects(page.get()));
   FPDF_PAGEOBJECT page_object = FPDFPage_GetObject(page.get(), 0);
   ASSERT_TRUE(page_object);
   CPDF_PageObject* cpdf_page_object =
       CPDFPageObjectFromFPDFPageObject(page_object);
-  ASSERT_EQ(0, cpdf_page_object->GetContentStream());
-  ASSERT_TRUE(FPDFPage_RemoveObject(page.get(), page_object));
-  FPDFPageObj_Destroy(page_object);
-
-  // One object left in the stream.
-  ASSERT_EQ(1, FPDFPage_CountObjects(page.get()));
-  page_object = FPDFPage_GetObject(page.get(), 0);
-  ASSERT_TRUE(page_object);
-  cpdf_page_object = CPDFPageObjectFromFPDFPageObject(page_object);
   ASSERT_EQ(0, cpdf_page_object->GetContentStream());
 
   EXPECT_TRUE(FPDFPage_GenerateContent(page.get()));
@@ -2136,29 +2219,29 @@ TEST_F(FPDFEditEmbedderTest, RemoveFirstFromSingleStream) {
 
   {
     ScopedFPDFBitmap page_bitmap = RenderPage(page.get());
-    CompareBitmap(page_bitmap.get(), 200, 200, FirstRemovedChecksum());
+    CompareBitmapWithExpectationSuffix(page_bitmap.get(),
+                                       kHelloWorldRemovedHelloWorldPng);
   }
 
   // Save the file
   EXPECT_TRUE(FPDF_SaveAsCopy(document(), this, 0));
 
   // Re-open the file and check the page object count is still 0.
-  ASSERT_TRUE(OpenSavedDocument());
-  FPDF_PAGE saved_page = LoadSavedPage(0);
+  ScopedSavedDoc saved_document = OpenScopedSavedDocument();
+  ASSERT_TRUE(saved_document);
+  ScopedSavedPage saved_page = LoadScopedSavedPage(0);
   ASSERT_TRUE(saved_page);
 
-  ASSERT_EQ(1, FPDFPage_CountObjects(saved_page));
-  page_object = FPDFPage_GetObject(saved_page, 0);
+  ASSERT_EQ(1, FPDFPage_CountObjects(saved_page.get()));
+  page_object = FPDFPage_GetObject(saved_page.get(), 0);
   ASSERT_TRUE(page_object);
   cpdf_page_object = CPDFPageObjectFromFPDFPageObject(page_object);
   ASSERT_EQ(0, cpdf_page_object->GetContentStream());
   {
-    ScopedFPDFBitmap page_bitmap = RenderPage(saved_page);
-    CompareBitmap(page_bitmap.get(), 200, 200, FirstRemovedChecksum());
+    ScopedFPDFBitmap page_bitmap = RenderPage(saved_page.get());
+    CompareBitmapWithExpectationSuffix(page_bitmap.get(),
+                                       kHelloWorldRemovedHelloWorldPng);
   }
-
-  CloseSavedPage(saved_page);
-  CloseSavedDocument();
 }
 
 TEST_F(FPDFEditEmbedderTest, RemoveLastFromSingleStream) {
@@ -2171,19 +2254,22 @@ TEST_F(FPDFEditEmbedderTest, RemoveLastFromSingleStream) {
   ASSERT_EQ(2, FPDFPage_CountObjects(page.get()));
 
   // Remove last object
-  FPDF_PAGEOBJECT page_object = FPDFPage_GetObject(page.get(), 1);
-  ASSERT_TRUE(page_object);
-  CPDF_PageObject* cpdf_page_object =
-      CPDFPageObjectFromFPDFPageObject(page_object);
-  ASSERT_EQ(0, cpdf_page_object->GetContentStream());
-  ASSERT_TRUE(FPDFPage_RemoveObject(page.get(), page_object));
-  FPDFPageObj_Destroy(page_object);
+  {
+    FPDF_PAGEOBJECT page_object = FPDFPage_GetObject(page.get(), 1);
+    ASSERT_TRUE(page_object);
+    CPDF_PageObject* cpdf_page_object =
+        CPDFPageObjectFromFPDFPageObject(page_object);
+    ASSERT_EQ(0, cpdf_page_object->GetContentStream());
+    ScopedFPDFPageObject page_object_deleter(page_object);
+    ASSERT_TRUE(FPDFPage_RemoveObject(page.get(), page_object));
+  }
 
   // One object left in the stream.
   ASSERT_EQ(1, FPDFPage_CountObjects(page.get()));
-  page_object = FPDFPage_GetObject(page.get(), 0);
+  FPDF_PAGEOBJECT page_object = FPDFPage_GetObject(page.get(), 0);
   ASSERT_TRUE(page_object);
-  cpdf_page_object = CPDFPageObjectFromFPDFPageObject(page_object);
+  CPDF_PageObject* cpdf_page_object =
+      CPDFPageObjectFromFPDFPageObject(page_object);
   ASSERT_EQ(0, cpdf_page_object->GetContentStream());
 
   EXPECT_TRUE(FPDFPage_GenerateContent(page.get()));
@@ -2195,32 +2281,32 @@ TEST_F(FPDFEditEmbedderTest, RemoveLastFromSingleStream) {
   cpdf_page_object = CPDFPageObjectFromFPDFPageObject(page_object);
   ASSERT_EQ(0, cpdf_page_object->GetContentStream());
 
-  using pdfium::HelloWorldRemovedChecksum;
+  using pdfium::kHelloWorldRemovedPng;
   {
     ScopedFPDFBitmap page_bitmap = RenderPage(page.get());
-    CompareBitmap(page_bitmap.get(), 200, 200, HelloWorldRemovedChecksum());
+    CompareBitmapWithExpectationSuffix(page_bitmap.get(),
+                                       kHelloWorldRemovedPng);
   }
 
   // Save the file
   EXPECT_TRUE(FPDF_SaveAsCopy(document(), this, 0));
 
   // Re-open the file and check the page object count is still 0.
-  ASSERT_TRUE(OpenSavedDocument());
-  FPDF_PAGE saved_page = LoadSavedPage(0);
+  ScopedSavedDoc saved_document = OpenScopedSavedDocument();
+  ASSERT_TRUE(saved_document);
+  ScopedSavedPage saved_page = LoadScopedSavedPage(0);
   ASSERT_TRUE(saved_page);
 
-  ASSERT_EQ(1, FPDFPage_CountObjects(saved_page));
-  page_object = FPDFPage_GetObject(saved_page, 0);
+  ASSERT_EQ(1, FPDFPage_CountObjects(saved_page.get()));
+  page_object = FPDFPage_GetObject(saved_page.get(), 0);
   ASSERT_TRUE(page_object);
   cpdf_page_object = CPDFPageObjectFromFPDFPageObject(page_object);
   ASSERT_EQ(0, cpdf_page_object->GetContentStream());
   {
-    ScopedFPDFBitmap page_bitmap = RenderPage(saved_page);
-    CompareBitmap(page_bitmap.get(), 200, 200, HelloWorldRemovedChecksum());
+    ScopedFPDFBitmap page_bitmap = RenderPage(saved_page.get());
+    CompareBitmapWithExpectationSuffix(page_bitmap.get(),
+                                       kHelloWorldRemovedPng);
   }
-
-  CloseSavedPage(saved_page);
-  CloseSavedDocument();
 }
 
 TEST_F(FPDFEditEmbedderTest, RemoveAllFromMultipleStreams) {
@@ -2236,10 +2322,9 @@ TEST_F(FPDFEditEmbedderTest, RemoveAllFromMultipleStreams) {
   // Loop backwards because objects will being removed, which shifts the indexes
   // after the removed position.
   for (int i = 2; i >= 0; i--) {
-    FPDF_PAGEOBJECT page_object = FPDFPage_GetObject(page.get(), i);
+    ScopedFPDFPageObject page_object(FPDFPage_GetObject(page.get(), i));
     ASSERT_TRUE(page_object);
-    ASSERT_TRUE(FPDFPage_RemoveObject(page.get(), page_object));
-    FPDFPageObj_Destroy(page_object);
+    ASSERT_TRUE(FPDFPage_RemoveObject(page.get(), page_object.get()));
   }
 
   // No more objects in the page.
@@ -2253,25 +2338,23 @@ TEST_F(FPDFEditEmbedderTest, RemoveAllFromMultipleStreams) {
 
   {
     ScopedFPDFBitmap page_bitmap = RenderPage(page.get());
-    CompareBitmap(page_bitmap.get(), 200, 200, kBlankPage200By200Checksum);
+    CompareBitmap(page_bitmap.get(), kBlankPage200x200Png);
   }
 
   // Save the file
   EXPECT_TRUE(FPDF_SaveAsCopy(document(), this, 0));
 
   // Re-open the file and check the page object count is still 0.
-  ASSERT_TRUE(OpenSavedDocument());
-  FPDF_PAGE saved_page = LoadSavedPage(0);
+  ScopedSavedDoc saved_document = OpenScopedSavedDocument();
+  ASSERT_TRUE(saved_document);
+  ScopedSavedPage saved_page = LoadScopedSavedPage(0);
   ASSERT_TRUE(saved_page);
 
-  EXPECT_EQ(0, FPDFPage_CountObjects(saved_page));
+  EXPECT_EQ(0, FPDFPage_CountObjects(saved_page.get()));
   {
-    ScopedFPDFBitmap page_bitmap = RenderPage(saved_page);
-    CompareBitmap(page_bitmap.get(), 200, 200, kBlankPage200By200Checksum);
+    ScopedFPDFBitmap page_bitmap = RenderPage(saved_page.get());
+    CompareBitmap(page_bitmap.get(), kBlankPage200x200Png);
   }
-
-  CloseSavedPage(saved_page);
-  CloseSavedDocument();
 }
 
 TEST_F(FPDFEditEmbedderTest, InsertPageObjectAndSave) {
@@ -2285,7 +2368,7 @@ TEST_F(FPDFEditEmbedderTest, InsertPageObjectAndSave) {
   FPDF_PAGEOBJECT red_rect = FPDFPageObj_CreateNewRect(20, 100, 50, 50);
   EXPECT_TRUE(FPDFPageObj_SetFillColor(red_rect, 255, 0, 0, 255));
   EXPECT_TRUE(FPDFPath_SetDrawMode(red_rect, FPDF_FILLMODE_ALTERNATE, 0));
-  FPDFPage_InsertObject(page.get(), red_rect);
+  EXPECT_TRUE(FPDFPage_InsertObject(page.get(), red_rect));
 
   // Verify the red rectangle was added.
   ASSERT_EQ(3, FPDFPage_CountObjects(page.get()));
@@ -2295,12 +2378,11 @@ TEST_F(FPDFEditEmbedderTest, InsertPageObjectAndSave) {
   EXPECT_TRUE(FPDF_SaveAsCopy(document(), this, 0));
 
   // Re-open the file and check the page object count is still 3.
-  ASSERT_TRUE(OpenSavedDocument());
-  FPDF_PAGE saved_page = LoadSavedPage(0);
+  ScopedSavedDoc saved_document = OpenScopedSavedDocument();
+  ASSERT_TRUE(saved_document);
+  ScopedSavedPage saved_page = LoadScopedSavedPage(0);
   ASSERT_TRUE(saved_page);
-  EXPECT_EQ(3, FPDFPage_CountObjects(saved_page));
-  CloseSavedPage(saved_page);
-  CloseSavedDocument();
+  EXPECT_EQ(3, FPDFPage_CountObjects(saved_page.get()));
 }
 
 TEST_F(FPDFEditEmbedderTest, InsertPageObjectEditAndSave) {
@@ -2314,7 +2396,7 @@ TEST_F(FPDFEditEmbedderTest, InsertPageObjectEditAndSave) {
   FPDF_PAGEOBJECT red_rect = FPDFPageObj_CreateNewRect(20, 100, 50, 50);
   EXPECT_TRUE(FPDFPageObj_SetFillColor(red_rect, 255, 100, 100, 255));
   EXPECT_TRUE(FPDFPath_SetDrawMode(red_rect, FPDF_FILLMODE_ALTERNATE, 0));
-  FPDFPage_InsertObject(page.get(), red_rect);
+  EXPECT_TRUE(FPDFPage_InsertObject(page.get(), red_rect));
 
   // Verify the red rectangle was added.
   ASSERT_EQ(3, FPDFPage_CountObjects(page.get()));
@@ -2328,12 +2410,11 @@ TEST_F(FPDFEditEmbedderTest, InsertPageObjectEditAndSave) {
   EXPECT_TRUE(FPDF_SaveAsCopy(document(), this, 0));
 
   // Re-open the file and check the page object count is still 3.
-  ASSERT_TRUE(OpenSavedDocument());
-  FPDF_PAGE saved_page = LoadSavedPage(0);
+  ScopedSavedDoc saved_document = OpenScopedSavedDocument();
+  ASSERT_TRUE(saved_document);
+  ScopedSavedPage saved_page = LoadScopedSavedPage(0);
   ASSERT_TRUE(saved_page);
-  EXPECT_EQ(3, FPDFPage_CountObjects(saved_page));
-  CloseSavedPage(saved_page);
-  CloseSavedDocument();
+  EXPECT_EQ(3, FPDFPage_CountObjects(saved_page.get()));
 }
 
 TEST_F(FPDFEditEmbedderTest, InsertObjectAtIndex) {
@@ -2381,6 +2462,128 @@ TEST_F(FPDFEditEmbedderTest, InsertObjectAtIndex) {
   EXPECT_FALSE(FPDFPage_InsertObjectAtIndex(nullptr, img6, 0));
 }
 
+TEST_F(FPDFEditEmbedderTest, InsertObjectAtIndexPersistsOrder) {
+  ASSERT_TRUE(OpenDocument("hello_world.pdf"));
+  ScopedPage page = LoadScopedPage(0);
+  ASSERT_TRUE(page);
+
+  // hello_world.pdf has 2 existing text objects.
+  ASSERT_EQ(2, FPDFPage_CountObjects(page.get()));
+  ASSERT_EQ(FPDF_PAGEOBJ_TEXT,
+            FPDFPageObj_GetType(FPDFPage_GetObject(page.get(), 0)));
+  ASSERT_EQ(FPDF_PAGEOBJ_TEXT,
+            FPDFPageObj_GetType(FPDFPage_GetObject(page.get(), 1)));
+
+  // Insert a red rectangle at index 0 (drawn underneath both texts) and a
+  // green rectangle at index 2 (drawn between the two texts).
+  FPDF_PAGEOBJECT red_rect = FPDFPageObj_CreateNewRect(20, 100, 50, 50);
+  EXPECT_TRUE(FPDFPageObj_SetFillColor(red_rect, 255, 0, 0, 255));
+  EXPECT_TRUE(FPDFPath_SetDrawMode(red_rect, FPDF_FILLMODE_ALTERNATE, 0));
+  EXPECT_TRUE(FPDFPage_InsertObjectAtIndex(page.get(), red_rect, 0));
+
+  FPDF_PAGEOBJECT green_rect = FPDFPageObj_CreateNewRect(20, 50, 80, 80);
+  EXPECT_TRUE(FPDFPageObj_SetFillColor(green_rect, 0, 255, 0, 255));
+  EXPECT_TRUE(FPDFPath_SetDrawMode(green_rect, FPDF_FILLMODE_ALTERNATE, 0));
+  EXPECT_TRUE(FPDFPage_InsertObjectAtIndex(page.get(), green_rect, 2));
+
+  // In-memory ordering: [red_rect, text, green_rect, text].
+  ASSERT_EQ(4, FPDFPage_CountObjects(page.get()));
+  EXPECT_EQ(FPDF_PAGEOBJ_PATH,
+            FPDFPageObj_GetType(FPDFPage_GetObject(page.get(), 0)));
+  EXPECT_EQ(FPDF_PAGEOBJ_TEXT,
+            FPDFPageObj_GetType(FPDFPage_GetObject(page.get(), 1)));
+  EXPECT_EQ(FPDF_PAGEOBJ_PATH,
+            FPDFPageObj_GetType(FPDFPage_GetObject(page.get(), 2)));
+  EXPECT_EQ(FPDF_PAGEOBJ_TEXT,
+            FPDFPageObj_GetType(FPDFPage_GetObject(page.get(), 3)));
+
+  EXPECT_TRUE(FPDFPage_GenerateContent(page.get()));
+  EXPECT_TRUE(FPDF_SaveAsCopy(document(), this, 0));
+
+  ScopedSavedDoc saved_document = OpenScopedSavedDocument();
+  ASSERT_TRUE(saved_document);
+  ScopedSavedPage saved_page = LoadScopedSavedPage(0);
+  ASSERT_TRUE(saved_page);
+
+  // After save+reopen, /Contents must reflect the same z-order.
+  ASSERT_EQ(4, FPDFPage_CountObjects(saved_page.get()));
+  EXPECT_EQ(FPDF_PAGEOBJ_PATH,
+            FPDFPageObj_GetType(FPDFPage_GetObject(saved_page.get(), 0)));
+  EXPECT_EQ(FPDF_PAGEOBJ_TEXT,
+            FPDFPageObj_GetType(FPDFPage_GetObject(saved_page.get(), 1)));
+  EXPECT_EQ(FPDF_PAGEOBJ_PATH,
+            FPDFPageObj_GetType(FPDFPage_GetObject(saved_page.get(), 2)));
+  EXPECT_EQ(FPDF_PAGEOBJ_TEXT,
+            FPDFPageObj_GetType(FPDFPage_GetObject(saved_page.get(), 3)));
+}
+
+TEST_F(FPDFEditEmbedderTest, InsertObjectAtIndexAcrossContentStreams) {
+  // hello_world_split_streams.pdf has /Contents [stream0, stream1]:
+  //   stream0: text "Hello, world!", text "Goodbye, world!"
+  //   stream1: text "Greetings, world!"
+  ASSERT_TRUE(OpenDocument("hello_world_split_streams.pdf"));
+  ScopedPage page = LoadScopedPage(0);
+  ASSERT_TRUE(page);
+
+  ASSERT_EQ(3, FPDFPage_CountObjects(page.get()));
+  CPDF_Page* cpdf_page = CPDFPageFromFPDFPage(page.get());
+  ASSERT_EQ(0, cpdf_page->GetPageObjectByIndex(0)->GetContentStream());
+  ASSERT_EQ(0, cpdf_page->GetPageObjectByIndex(1)->GetContentStream());
+  ASSERT_EQ(1, cpdf_page->GetPageObjectByIndex(2)->GetContentStream());
+
+  // Insert into the first stream (index 0 -> adopts stream 0)...
+  FPDF_PAGEOBJECT red_rect = FPDFPageObj_CreateNewRect(20, 100, 50, 50);
+  EXPECT_TRUE(FPDFPageObj_SetFillColor(red_rect, 255, 0, 0, 255));
+  EXPECT_TRUE(FPDFPath_SetDrawMode(red_rect, FPDF_FILLMODE_ALTERNATE, 0));
+  EXPECT_TRUE(FPDFPage_InsertObjectAtIndex(page.get(), red_rect, 0));
+
+  // ...and into the second stream (now index 3 -> adopts stream 1).
+  FPDF_PAGEOBJECT green_rect = FPDFPageObj_CreateNewRect(20, 50, 80, 80);
+  EXPECT_TRUE(FPDFPageObj_SetFillColor(green_rect, 0, 255, 0, 255));
+  EXPECT_TRUE(FPDFPath_SetDrawMode(green_rect, FPDF_FILLMODE_ALTERNATE, 0));
+  EXPECT_TRUE(FPDFPage_InsertObjectAtIndex(page.get(), green_rect, 3));
+
+  // Each insert must adopt the neighbor's stream, not muddle the two streams.
+  ASSERT_EQ(5, FPDFPage_CountObjects(page.get()));
+  EXPECT_EQ(0, cpdf_page->GetPageObjectByIndex(0)->GetContentStream());
+  EXPECT_EQ(0, cpdf_page->GetPageObjectByIndex(1)->GetContentStream());
+  EXPECT_EQ(0, cpdf_page->GetPageObjectByIndex(2)->GetContentStream());
+  EXPECT_EQ(1, cpdf_page->GetPageObjectByIndex(3)->GetContentStream());
+  EXPECT_EQ(1, cpdf_page->GetPageObjectByIndex(4)->GetContentStream());
+
+  EXPECT_TRUE(FPDFPage_GenerateContent(page.get()));
+  EXPECT_TRUE(FPDF_SaveAsCopy(document(), this, 0));
+
+  ScopedSavedDoc saved_document = OpenScopedSavedDocument();
+  ASSERT_TRUE(saved_document);
+  ScopedSavedPage saved_page = LoadScopedSavedPage(0);
+  ASSERT_TRUE(saved_page);
+
+  // After save+reopen, /Contents still has 2 streams, with the inserted rects
+  // at the head of each stream:
+  //   stream0: red_rect, text, text
+  //   stream1: green_rect, text
+  ASSERT_EQ(5, FPDFPage_CountObjects(saved_page.get()));
+  CPDF_Page* saved_cpdf_page = CPDFPageFromFPDFPage(saved_page.get());
+  // stream0: [red_rect (path), text, text]
+  EXPECT_EQ(FPDF_PAGEOBJ_PATH,
+            FPDFPageObj_GetType(FPDFPage_GetObject(saved_page.get(), 0)));
+  EXPECT_EQ(0, saved_cpdf_page->GetPageObjectByIndex(0)->GetContentStream());
+  EXPECT_EQ(FPDF_PAGEOBJ_TEXT,
+            FPDFPageObj_GetType(FPDFPage_GetObject(saved_page.get(), 1)));
+  EXPECT_EQ(0, saved_cpdf_page->GetPageObjectByIndex(1)->GetContentStream());
+  EXPECT_EQ(FPDF_PAGEOBJ_TEXT,
+            FPDFPageObj_GetType(FPDFPage_GetObject(saved_page.get(), 2)));
+  EXPECT_EQ(0, saved_cpdf_page->GetPageObjectByIndex(2)->GetContentStream());
+  // stream1: [green_rect (path), text]
+  EXPECT_EQ(FPDF_PAGEOBJ_PATH,
+            FPDFPageObj_GetType(FPDFPage_GetObject(saved_page.get(), 3)));
+  EXPECT_EQ(1, saved_cpdf_page->GetPageObjectByIndex(3)->GetContentStream());
+  EXPECT_EQ(FPDF_PAGEOBJ_TEXT,
+            FPDFPageObj_GetType(FPDFPage_GetObject(saved_page.get(), 4)));
+  EXPECT_EQ(1, saved_cpdf_page->GetPageObjectByIndex(4)->GetContentStream());
+}
+
 TEST_F(FPDFEditEmbedderTest, InsertAndRemoveLargeFile) {
   const int kOriginalObjectCount = 600;
 
@@ -2389,10 +2592,10 @@ TEST_F(FPDFEditEmbedderTest, InsertAndRemoveLargeFile) {
   ScopedPage page = LoadScopedPage(0);
   ASSERT_TRUE(page);
 
-  using pdfium::ManyRectanglesChecksum;
+  using pdfium::kManyRectanglesPng;
   {
     ScopedFPDFBitmap page_bitmap = RenderPage(page.get());
-    CompareBitmap(page_bitmap.get(), 200, 300, ManyRectanglesChecksum());
+    CompareBitmapWithExpectationSuffix(page_bitmap.get(), kManyRectanglesPng);
   }
 
   // Add a black rectangle.
@@ -2400,19 +2603,17 @@ TEST_F(FPDFEditEmbedderTest, InsertAndRemoveLargeFile) {
   FPDF_PAGEOBJECT black_rect = FPDFPageObj_CreateNewRect(20, 100, 50, 50);
   EXPECT_TRUE(FPDFPageObj_SetFillColor(black_rect, 0, 0, 0, 255));
   EXPECT_TRUE(FPDFPath_SetDrawMode(black_rect, FPDF_FILLMODE_ALTERNATE, 0));
-  FPDFPage_InsertObject(page.get(), black_rect);
+  EXPECT_TRUE(FPDFPage_InsertObject(page.get(), black_rect));
+
+  static constexpr char kManyRectanglesAddedBlackRectanglePng[] =
+      "many_rectangles_added_black_rectangle";
 
   // Verify the black rectangle was added.
   ASSERT_EQ(kOriginalObjectCount + 1, FPDFPage_CountObjects(page.get()));
-  const char* plus_rectangle_checksum = []() {
-    if (CFX_DefaultRenderDevice::UseSkiaRenderer()) {
-      return "0d3715fcfb9bd0dd25dcce60800bff47";
-    }
-    return "6b9396ab570754b32b04ca629e902f77";
-  }();
   {
     ScopedFPDFBitmap page_bitmap = RenderPage(page.get());
-    CompareBitmap(page_bitmap.get(), 200, 300, plus_rectangle_checksum);
+    CompareBitmapWithExpectationSuffix(page_bitmap.get(),
+                                       kManyRectanglesAddedBlackRectanglePng);
   }
 
   // Save the file.
@@ -2420,114 +2621,188 @@ TEST_F(FPDFEditEmbedderTest, InsertAndRemoveLargeFile) {
   EXPECT_TRUE(FPDF_SaveAsCopy(document(), this, 0));
 
   // Re-open the file and check the rectangle added is still there.
-  ASSERT_TRUE(OpenSavedDocument());
-  FPDF_PAGE saved_page = LoadSavedPage(0);
-  ASSERT_TRUE(saved_page);
-  EXPECT_EQ(kOriginalObjectCount + 1, FPDFPage_CountObjects(saved_page));
   {
-    ScopedFPDFBitmap page_bitmap = RenderPage(saved_page);
-    CompareBitmap(page_bitmap.get(), 200, 300, plus_rectangle_checksum);
+    ScopedSavedDoc saved_document = OpenScopedSavedDocument();
+    ASSERT_TRUE(saved_document);
+    ScopedSavedPage saved_page = LoadScopedSavedPage(0);
+    ASSERT_TRUE(saved_page);
+    EXPECT_EQ(kOriginalObjectCount + 1,
+              FPDFPage_CountObjects(saved_page.get()));
+    {
+      ScopedFPDFBitmap page_bitmap = RenderPage(saved_page.get());
+      CompareBitmapWithExpectationSuffix(page_bitmap.get(),
+                                         kManyRectanglesAddedBlackRectanglePng);
+    }
+
+    // Remove the added rectangle.
+    {
+      ScopedFPDFPageObject added_object(
+          FPDFPage_GetObject(saved_page.get(), kOriginalObjectCount));
+      EXPECT_TRUE(FPDFPage_RemoveObject(saved_page.get(), added_object.get()));
+    }
+    {
+      ScopedFPDFBitmap page_bitmap = RenderPage(saved_page.get());
+      CompareBitmapWithExpectationSuffix(page_bitmap.get(), kManyRectanglesPng);
+    }
+    EXPECT_EQ(kOriginalObjectCount, FPDFPage_CountObjects(saved_page.get()));
+
+    // Save the file again.
+    EXPECT_TRUE(FPDFPage_GenerateContent(saved_page.get()));
+    EXPECT_TRUE(FPDF_SaveAsCopy(saved_document.get(), this, 0));
   }
-
-  // Remove the added rectangle.
-  FPDF_PAGEOBJECT added_object =
-      FPDFPage_GetObject(saved_page, kOriginalObjectCount);
-  EXPECT_TRUE(FPDFPage_RemoveObject(saved_page, added_object));
-  FPDFPageObj_Destroy(added_object);
-  {
-    ScopedFPDFBitmap page_bitmap = RenderPage(saved_page);
-    CompareBitmap(page_bitmap.get(), 200, 300, ManyRectanglesChecksum());
-  }
-  EXPECT_EQ(kOriginalObjectCount, FPDFPage_CountObjects(saved_page));
-
-  // Save the file again.
-  EXPECT_TRUE(FPDFPage_GenerateContent(saved_page));
-  EXPECT_TRUE(FPDF_SaveAsCopy(saved_document(), this, 0));
-
-  CloseSavedPage(saved_page);
-  CloseSavedDocument();
 
   // Re-open the file (again) and check the black rectangle was removed and the
   // rest is intact.
-  ASSERT_TRUE(OpenSavedDocument());
-  saved_page = LoadSavedPage(0);
+  ScopedSavedDoc resaved_document = OpenScopedSavedDocument();
+  ASSERT_TRUE(resaved_document);
+  ScopedSavedPage saved_page = LoadScopedSavedPage(0);
   ASSERT_TRUE(saved_page);
-  EXPECT_EQ(kOriginalObjectCount, FPDFPage_CountObjects(saved_page));
+  EXPECT_EQ(kOriginalObjectCount, FPDFPage_CountObjects(saved_page.get()));
   {
-    ScopedFPDFBitmap page_bitmap = RenderPage(saved_page);
-    CompareBitmap(page_bitmap.get(), 200, 300, ManyRectanglesChecksum());
+    ScopedFPDFBitmap page_bitmap = RenderPage(saved_page.get());
+    CompareBitmapWithExpectationSuffix(page_bitmap.get(), kManyRectanglesPng);
   }
-
-  CloseSavedPage(saved_page);
-  CloseSavedDocument();
 }
 
 TEST_F(FPDFEditEmbedderTest, AddAndRemovePaths) {
   // Start with a blank page.
-  FPDF_PAGE page = FPDFPage_New(CreateNewDocument(), 0, 612, 792);
+  ScopedFPDFPage page(FPDFPage_New(CreateNewDocument(), 0, 612, 792));
   ASSERT_TRUE(page);
 
   // Render the blank page and verify it's a blank bitmap.
-  using pdfium::kBlankPage612By792Checksum;
+  using pdfium::kBlankPage612By792Png;
   {
-    ScopedFPDFBitmap page_bitmap = RenderPage(page);
-    CompareBitmap(page_bitmap.get(), 612, 792, kBlankPage612By792Checksum);
+    ScopedFPDFBitmap page_bitmap = RenderPage(page.get());
+    CompareBitmap(page_bitmap.get(), kBlankPage612By792Png);
   }
-  ASSERT_EQ(0, FPDFPage_CountObjects(page));
+  ASSERT_EQ(0, FPDFPage_CountObjects(page.get()));
 
   // Add a red rectangle.
-  FPDF_PAGEOBJECT red_rect = FPDFPageObj_CreateNewRect(10, 10, 20, 20);
+  ScopedFPDFPageObject red_rect_deleter(
+      FPDFPageObj_CreateNewRect(10, 10, 20, 20));
+  FPDF_PAGEOBJECT red_rect = red_rect_deleter.get();
   ASSERT_TRUE(red_rect);
   EXPECT_TRUE(FPDFPageObj_SetFillColor(red_rect, 255, 0, 0, 255));
   EXPECT_TRUE(FPDFPath_SetDrawMode(red_rect, FPDF_FILLMODE_ALTERNATE, 0));
-  FPDFPage_InsertObject(page, red_rect);
+  EXPECT_TRUE(FPDFPage_InsertObject(page.get(), red_rect_deleter.release()));
   {
-    ScopedFPDFBitmap page_bitmap = RenderPage(page);
-    CompareBitmap(page_bitmap.get(), 612, 792, kRedRectangleChecksum);
+    ScopedFPDFBitmap page_bitmap = RenderPage(page.get());
+    CompareBitmap(page_bitmap.get(), kRedRectanglePng);
   }
-  EXPECT_EQ(1, FPDFPage_CountObjects(page));
+  EXPECT_EQ(1, FPDFPage_CountObjects(page.get()));
 
   // Remove rectangle and verify it does not render anymore and the bitmap is
   // back to a blank one.
-  EXPECT_TRUE(FPDFPage_RemoveObject(page, red_rect));
+  EXPECT_TRUE(FPDFPage_RemoveObject(page.get(), red_rect));
+  red_rect_deleter.reset(red_rect);
   {
-    ScopedFPDFBitmap page_bitmap = RenderPage(page);
-    CompareBitmap(page_bitmap.get(), 612, 792, kBlankPage612By792Checksum);
+    ScopedFPDFBitmap page_bitmap = RenderPage(page.get());
+    CompareBitmap(page_bitmap.get(), kBlankPage612By792Png);
   }
-  EXPECT_EQ(0, FPDFPage_CountObjects(page));
+  EXPECT_EQ(0, FPDFPage_CountObjects(page.get()));
 
   // Trying to remove an object not in the page should return false.
-  EXPECT_FALSE(FPDFPage_RemoveObject(page, red_rect));
-
-  FPDF_ClosePage(page);
-  FPDFPageObj_Destroy(red_rect);
+  EXPECT_FALSE(FPDFPage_RemoveObject(page.get(), red_rect));
 }
 
 TEST_F(FPDFEditEmbedderTest, PathsPoints) {
   CreateNewDocument();
-  FPDF_PAGEOBJECT img = FPDFPageObj_NewImageObj(document());
-  // This should fail gracefully, even if img is not a path.
-  ASSERT_EQ(-1, FPDFPath_CountSegments(img));
+  ScopedFPDFPageObject img(FPDFPageObj_NewImageObj(document()));
+  // This should fail gracefully, even if `img` is not a path.
+  ASSERT_EQ(-1, FPDFPath_CountSegments(img.get()));
 
-  // This should fail gracefully, even if path is NULL.
+  // This should fail gracefully, even if path is null.
   ASSERT_EQ(-1, FPDFPath_CountSegments(nullptr));
 
   // FPDFPath_GetPathSegment() with a non-path.
-  ASSERT_EQ(nullptr, FPDFPath_GetPathSegment(img, 0));
-  // FPDFPath_GetPathSegment() with a NULL path.
+  ASSERT_EQ(nullptr, FPDFPath_GetPathSegment(img.get(), 0));
+  // FPDFPath_GetPathSegment() with a null path.
   ASSERT_EQ(nullptr, FPDFPath_GetPathSegment(nullptr, 0));
   float x;
   float y;
-  // FPDFPathSegment_GetPoint() with a NULL segment.
+  // FPDFPathSegment_GetPoint() with a null segment.
   EXPECT_FALSE(FPDFPathSegment_GetPoint(nullptr, &x, &y));
 
-  // FPDFPathSegment_GetType() with a NULL segment.
+  // FPDFPathSegment_GetType() with a null segment.
   ASSERT_EQ(FPDF_SEGMENT_UNKNOWN, FPDFPathSegment_GetType(nullptr));
 
-  // FPDFPathSegment_GetClose() with a NULL segment.
+  // FPDFPathSegment_GetClose() with a null segment.
   EXPECT_FALSE(FPDFPathSegment_GetClose(nullptr));
+}
 
-  FPDFPageObj_Destroy(img);
+TEST_F(FPDFEditEmbedderTest, PathBezierControlPoints) {
+  CreateNewDocument();
+
+  FS_POINTF first_control_point = {11.0f, 12.0f};
+  FS_POINTF second_control_point = {13.0f, 14.0f};
+
+  EXPECT_FALSE(FPDFPath_GetBezierControlPoints(nullptr, 0, &first_control_point,
+                                               &second_control_point));
+  EXPECT_FLOAT_EQ(11.0f, first_control_point.x);
+  EXPECT_FLOAT_EQ(12.0f, first_control_point.y);
+  EXPECT_FLOAT_EQ(13.0f, second_control_point.x);
+  EXPECT_FLOAT_EQ(14.0f, second_control_point.y);
+
+  ScopedFPDFPageObject image(FPDFPageObj_NewImageObj(document()));
+  ASSERT_TRUE(image);
+  EXPECT_FALSE(FPDFPath_GetBezierControlPoints(
+      image.get(), 0, &first_control_point, &second_control_point));
+
+  ScopedFPDFPageObject path(FPDFPageObj_CreateNewPath(1.0f, 2.0f));
+  ASSERT_TRUE(path);
+  ASSERT_TRUE(
+      FPDFPath_BezierTo(path.get(), 3.0f, 4.0f, 5.0f, 6.0f, 7.0f, 8.0f));
+  ASSERT_TRUE(
+      FPDFPath_BezierTo(path.get(), 9.0f, 10.0f, 11.0f, 12.0f, 13.0f, 14.0f));
+  ASSERT_EQ(7, FPDFPath_CountSegments(path.get()));
+
+  EXPECT_FALSE(FPDFPath_GetBezierControlPoints(
+      path.get(), std::numeric_limits<size_t>::max(), &first_control_point,
+      &second_control_point));
+  EXPECT_FALSE(FPDFPath_GetBezierControlPoints(
+      path.get(), 7, &first_control_point, &second_control_point));
+
+  // Index 0 is the initial move-to point, not a cubic Bezier endpoint.
+  EXPECT_FALSE(FPDFPath_GetBezierControlPoints(
+      path.get(), 0, &first_control_point, &second_control_point));
+  EXPECT_FLOAT_EQ(11.0f, first_control_point.x);
+  EXPECT_FLOAT_EQ(12.0f, first_control_point.y);
+  EXPECT_FLOAT_EQ(13.0f, second_control_point.x);
+  EXPECT_FLOAT_EQ(14.0f, second_control_point.y);
+
+  EXPECT_FALSE(FPDFPath_GetBezierControlPoints(
+      path.get(), 1, &first_control_point, &second_control_point));
+  EXPECT_FALSE(FPDFPath_GetBezierControlPoints(
+      path.get(), 2, &first_control_point, &second_control_point));
+  EXPECT_TRUE(FPDFPath_GetBezierControlPoints(
+      path.get(), 3, &first_control_point, &second_control_point));
+  EXPECT_FLOAT_EQ(3.0f, first_control_point.x);
+  EXPECT_FLOAT_EQ(4.0f, first_control_point.y);
+  EXPECT_FLOAT_EQ(5.0f, second_control_point.x);
+  EXPECT_FLOAT_EQ(6.0f, second_control_point.y);
+
+  EXPECT_FALSE(FPDFPath_GetBezierControlPoints(
+      path.get(), 4, &first_control_point, &second_control_point));
+  EXPECT_FALSE(FPDFPath_GetBezierControlPoints(
+      path.get(), 5, &first_control_point, &second_control_point));
+  EXPECT_TRUE(FPDFPath_GetBezierControlPoints(
+      path.get(), 6, &first_control_point, &second_control_point));
+  EXPECT_FLOAT_EQ(9.0f, first_control_point.x);
+  EXPECT_FLOAT_EQ(10.0f, first_control_point.y);
+  EXPECT_FLOAT_EQ(11.0f, second_control_point.x);
+  EXPECT_FLOAT_EQ(12.0f, second_control_point.y);
+
+  EXPECT_FALSE(FPDFPath_GetBezierControlPoints(path.get(), 3, nullptr,
+                                               &second_control_point));
+
+  first_control_point = {11.0f, 12.0f};
+  second_control_point = {13.0f, 14.0f};
+  EXPECT_FALSE(FPDFPath_GetBezierControlPoints(path.get(), 3,
+                                               &first_control_point, nullptr));
+  EXPECT_FLOAT_EQ(11.0f, first_control_point.x);
+  EXPECT_FLOAT_EQ(12.0f, first_control_point.y);
+  EXPECT_FLOAT_EQ(13.0f, second_control_point.x);
+  EXPECT_FLOAT_EQ(14.0f, second_control_point.y);
 }
 
 TEST_F(FPDFEditEmbedderTest, PathOnTopOfText) {
@@ -2540,7 +2815,7 @@ TEST_F(FPDFEditEmbedderTest, PathOnTopOfText) {
   FPDF_PAGEOBJECT red_rect = FPDFPageObj_CreateNewRect(20, 100, 50, 50);
   EXPECT_TRUE(FPDFPageObj_SetFillColor(red_rect, 255, 0, 0, 255));
   EXPECT_TRUE(FPDFPath_SetDrawMode(red_rect, FPDF_FILLMODE_ALTERNATE, 0));
-  FPDFPage_InsertObject(page.get(), red_rect);
+  EXPECT_TRUE(FPDFPage_InsertObject(page.get(), red_rect));
 
   // Add a transparent triangle on top of other part of the text.
   FPDF_PAGEOBJECT black_path = FPDFPageObj_CreateNewPath(20, 50);
@@ -2549,27 +2824,11 @@ TEST_F(FPDFEditEmbedderTest, PathOnTopOfText) {
   EXPECT_TRUE(FPDFPath_LineTo(black_path, 30, 80));
   EXPECT_TRUE(FPDFPath_LineTo(black_path, 40, 10));
   EXPECT_TRUE(FPDFPath_Close(black_path));
-  FPDFPage_InsertObject(page.get(), black_path);
+  EXPECT_TRUE(FPDFPage_InsertObject(page.get(), black_path));
 
   // Render and check the result.
   ScopedFPDFBitmap bitmap = RenderLoadedPage(page.get());
-  const char* checksum = []() {
-    if (CFX_DefaultRenderDevice::UseSkiaRenderer()) {
-#if BUILDFLAG(IS_WIN)
-      return "a78103bc6e22f52d17da01057370c14c";
-#elif BUILDFLAG(IS_APPLE)
-      return "c2d3b92224759e4c3f0fc5ab2907b974";
-#else
-      return "c8813a6cd0cbf1e776f11c4b4d6314bf";
-#endif
-    }
-#if BUILDFLAG(IS_APPLE)
-    return "279693baca9f48da2d75a8e289aed58e";
-#else
-    return "fe415d47945c10b9cc8e9ca08887369e";
-#endif
-  }();
-  CompareBitmap(bitmap.get(), 200, 200, checksum);
+  CompareBitmapWithExpectationSuffix(bitmap.get(), "hello_world_added_paths");
 }
 
 TEST_F(FPDFEditEmbedderTest, EditOverExistingContent) {
@@ -2582,69 +2841,58 @@ TEST_F(FPDFEditEmbedderTest, EditOverExistingContent) {
   FPDF_PAGEOBJECT red_rect2 = FPDFPageObj_CreateNewRect(90, 700, 25, 50);
   EXPECT_TRUE(FPDFPageObj_SetFillColor(red_rect2, 255, 0, 0, 100));
   EXPECT_TRUE(FPDFPath_SetDrawMode(red_rect2, FPDF_FILLMODE_ALTERNATE, 0));
-  FPDFPage_InsertObject(page.get(), red_rect2);
+  EXPECT_TRUE(FPDFPage_InsertObject(page.get(), red_rect2));
 
   // Add an opaque rectangle on top of the existing content
   FPDF_PAGEOBJECT red_rect = FPDFPageObj_CreateNewRect(115, 700, 25, 50);
   EXPECT_TRUE(FPDFPageObj_SetFillColor(red_rect, 255, 0, 0, 255));
   EXPECT_TRUE(FPDFPath_SetDrawMode(red_rect, FPDF_FILLMODE_ALTERNATE, 0));
-  FPDFPage_InsertObject(page.get(), red_rect);
+  EXPECT_TRUE(FPDFPage_InsertObject(page.get(), red_rect));
 
-  const char* original_checksum = []() {
-    if (CFX_DefaultRenderDevice::UseSkiaRenderer()) {
-      return "1982180b50c0c4dac503de293bd5eeb4";
-    }
-    return "ad04e5bd0f471a9a564fb034bd0fb073";
-  }();
+  static constexpr char kBug717Png[] = "bug_717";
+  static constexpr char kBug717AddedRectsPng[] = "bug_717_added_rects";
   ScopedFPDFBitmap bitmap = RenderLoadedPage(page.get());
-  CompareBitmap(bitmap.get(), 612, 792, original_checksum);
+  CompareBitmapWithExpectationSuffix(bitmap.get(), kBug717Png);
   EXPECT_TRUE(FPDFPage_GenerateContent(page.get()));
 
   // Now save the result, closing the page and document
   EXPECT_TRUE(FPDF_SaveAsCopy(document(), this, 0));
-
-  ASSERT_TRUE(OpenSavedDocument());
-  FPDF_PAGE saved_page = LoadSavedPage(0);
-  ASSERT_TRUE(saved_page);
-  VerifySavedRendering(saved_page, 612, 792, original_checksum);
-
-  ClearString();
-  // Add another opaque rectangle on top of the existing content
-  FPDF_PAGEOBJECT green_rect = FPDFPageObj_CreateNewRect(150, 700, 25, 50);
-  EXPECT_TRUE(FPDFPageObj_SetFillColor(green_rect, 0, 255, 0, 255));
-  EXPECT_TRUE(FPDFPath_SetDrawMode(green_rect, FPDF_FILLMODE_ALTERNATE, 0));
-  FPDFPage_InsertObject(saved_page, green_rect);
-
-  // Add another transparent rectangle on top of existing content
-  FPDF_PAGEOBJECT green_rect2 = FPDFPageObj_CreateNewRect(175, 700, 25, 50);
-  EXPECT_TRUE(FPDFPageObj_SetFillColor(green_rect2, 0, 255, 0, 100));
-  EXPECT_TRUE(FPDFPath_SetDrawMode(green_rect2, FPDF_FILLMODE_ALTERNATE, 0));
-  FPDFPage_InsertObject(saved_page, green_rect2);
-  const char* last_checksum = []() {
-    if (CFX_DefaultRenderDevice::UseSkiaRenderer()) {
-      return "0556aa9cc5c95087f010699cd1aff87a";
-    }
-    return "4b5b00f824620f8c9b8801ebb98e1cdd";
-  }();
   {
-    ScopedFPDFBitmap new_bitmap = RenderSavedPage(saved_page);
-    CompareBitmap(new_bitmap.get(), 612, 792, last_checksum);
+    ScopedSavedDoc saved_document = OpenScopedSavedDocument();
+    ASSERT_TRUE(saved_document);
+    ScopedSavedPage saved_page = LoadScopedSavedPage(0);
+    ASSERT_TRUE(saved_page);
+    VerifySavedRenderingWithExpectationSuffix(saved_page.get(), kBug717Png);
+
+    ClearString();
+    // Add another opaque rectangle on top of the existing content
+    FPDF_PAGEOBJECT green_rect = FPDFPageObj_CreateNewRect(150, 700, 25, 50);
+    EXPECT_TRUE(FPDFPageObj_SetFillColor(green_rect, 0, 255, 0, 255));
+    EXPECT_TRUE(FPDFPath_SetDrawMode(green_rect, FPDF_FILLMODE_ALTERNATE, 0));
+    EXPECT_TRUE(FPDFPage_InsertObject(saved_page.get(), green_rect));
+
+    // Add another transparent rectangle on top of existing content
+    FPDF_PAGEOBJECT green_rect2 = FPDFPageObj_CreateNewRect(175, 700, 25, 50);
+    EXPECT_TRUE(FPDFPageObj_SetFillColor(green_rect2, 0, 255, 0, 100));
+    EXPECT_TRUE(FPDFPath_SetDrawMode(green_rect2, FPDF_FILLMODE_ALTERNATE, 0));
+    EXPECT_TRUE(FPDFPage_InsertObject(saved_page.get(), green_rect2));
+    {
+      ScopedFPDFBitmap new_bitmap = RenderSavedPage(saved_page.get());
+      CompareBitmapWithExpectationSuffix(new_bitmap.get(),
+                                         kBug717AddedRectsPng);
+    }
+    EXPECT_TRUE(FPDFPage_GenerateContent(saved_page.get()));
+
+    // Now save the result, closing the page and document
+    EXPECT_TRUE(FPDF_SaveAsCopy(saved_document.get(), this, 0));
   }
-  EXPECT_TRUE(FPDFPage_GenerateContent(saved_page));
-
-  // Now save the result, closing the page and document
-  EXPECT_TRUE(FPDF_SaveAsCopy(saved_document(), this, 0));
-
-  CloseSavedPage(saved_page);
-  CloseSavedDocument();
-
   // Render the saved result
-  VerifySavedDocument(612, 792, last_checksum);
+  VerifySavedDocumentWithExpectationSuffix(kBug717AddedRectsPng);
 }
 
 TEST_F(FPDFEditEmbedderTest, AddStrokedPaths) {
   // Start with a blank page
-  FPDF_PAGE page = FPDFPage_New(CreateNewDocument(), 0, 612, 792);
+  ScopedFPDFPage page(FPDFPage_New(CreateNewDocument(), 0, 612, 792));
 
   // Add a large stroked rectangle (fill color should not affect it).
   FPDF_PAGEOBJECT rect = FPDFPageObj_CreateNewRect(20, 20, 200, 400);
@@ -2657,16 +2905,10 @@ TEST_F(FPDFEditEmbedderTest, AddStrokedPaths) {
   EXPECT_EQ(15.0f, width);
 
   EXPECT_TRUE(FPDFPath_SetDrawMode(rect, 0, 1));
-  FPDFPage_InsertObject(page, rect);
+  EXPECT_TRUE(FPDFPage_InsertObject(page.get(), rect));
   {
-    ScopedFPDFBitmap page_bitmap = RenderPage(page);
-    const char* checksum_1 = []() {
-      if (CFX_DefaultRenderDevice::UseSkiaRenderer()) {
-        return "1469acf60e7647ebeb8e1fb08c5d6c7a";
-      }
-      return "64bd31f862a89e0a9e505a5af6efd506";
-    }();
-    CompareBitmap(page_bitmap.get(), 612, 792, checksum_1);
+    ScopedFPDFBitmap page_bitmap = RenderPage(page.get());
+    CompareBitmapWithExpectationSuffix(page_bitmap.get(), "stroked_rectangle");
   }
 
   // Add crossed-checkmark
@@ -2678,16 +2920,11 @@ TEST_F(FPDFEditEmbedderTest, AddStrokedPaths) {
   EXPECT_TRUE(FPDFPageObj_SetStrokeColor(check, 128, 128, 128, 180));
   EXPECT_TRUE(FPDFPageObj_SetStrokeWidth(check, 8.35f));
   EXPECT_TRUE(FPDFPath_SetDrawMode(check, 0, 1));
-  FPDFPage_InsertObject(page, check);
+  EXPECT_TRUE(FPDFPage_InsertObject(page.get(), check));
   {
-    ScopedFPDFBitmap page_bitmap = RenderPage(page);
-    const char* checksum_2 = []() {
-      if (CFX_DefaultRenderDevice::UseSkiaRenderer()) {
-        return "c4b2314ce2da802fbb390ea3bb2adae9";
-      }
-      return "4b6f3b9d25c4e194821217d5016c3724";
-    }();
-    CompareBitmap(page_bitmap.get(), 612, 792, checksum_2);
+    ScopedFPDFBitmap page_bitmap = RenderPage(page.get());
+    CompareBitmapWithExpectationSuffix(page_bitmap.get(),
+                                       "stroked_rectangle_checkmark");
   }
 
   // Add stroked and filled oval-ish path.
@@ -2700,18 +2937,12 @@ TEST_F(FPDFEditEmbedderTest, AddStrokedPaths) {
   EXPECT_TRUE(FPDFPageObj_SetStrokeColor(path, 128, 200, 128, 150));
   EXPECT_TRUE(FPDFPageObj_SetStrokeWidth(path, 10.5f));
   EXPECT_TRUE(FPDFPath_SetDrawMode(path, FPDF_FILLMODE_ALTERNATE, 1));
-  FPDFPage_InsertObject(page, path);
+  EXPECT_TRUE(FPDFPage_InsertObject(page.get(), path));
   {
-    ScopedFPDFBitmap page_bitmap = RenderPage(page);
-    const char* checksum_3 = []() {
-      if (CFX_DefaultRenderDevice::UseSkiaRenderer()) {
-        return "a5de6ddefcbae60924bebc99347e460b";
-      }
-      return "ff3e6a22326754944cc6e56609acd73b";
-    }();
-    CompareBitmap(page_bitmap.get(), 612, 792, checksum_3);
+    ScopedFPDFBitmap page_bitmap = RenderPage(page.get());
+    CompareBitmapWithExpectationSuffix(page_bitmap.get(),
+                                       "stroked_rectangle_checkmark_oval");
   }
-  FPDF_ClosePage(page);
 }
 
 // Tests adding text from standard font using FPDFPageObj_NewTextObj.
@@ -2727,14 +2958,14 @@ TEST_F(FPDFEditEmbedderTest, AddStandardFontText) {
   EXPECT_TRUE(FPDFText_SetText(text_object1, text1.get()));
   static constexpr FS_MATRIX kMatrix1{1, 0, 0, 1, 20, 20};
   EXPECT_TRUE(FPDFPageObj_SetMatrix(text_object1, &kMatrix1));
-  FPDFPage_InsertObject(page.get(), text_object1);
+  EXPECT_TRUE(FPDFPage_InsertObject(page.get(), text_object1));
   EXPECT_TRUE(FPDFPage_GenerateContent(page.get()));
   {
     ScopedFPDFBitmap page_bitmap = RenderPage(page.get());
-    CompareBitmap(page_bitmap.get(), 612, 792, BottomTextChecksum());
+    CompareBitmapWithExpectationSuffix(page_bitmap.get(), kBottomTextPng);
 
     EXPECT_TRUE(FPDF_SaveAsCopy(document(), this, 0));
-    VerifySavedDocument(612, 792, BottomTextChecksum());
+    VerifySavedDocumentWithExpectationSuffix(kBottomTextPng);
   }
 
   // Try another font
@@ -2745,30 +2976,17 @@ TEST_F(FPDFEditEmbedderTest, AddStandardFontText) {
       GetFPDFWideString(L"Hi, I'm Bold. Times New Roman Bold.");
   EXPECT_TRUE(FPDFText_SetText(text_object2, text2.get()));
   FPDFPageObj_Transform(text_object2, 1, 0, 0, 1, 100, 600);
-  FPDFPage_InsertObject(page.get(), text_object2);
+  EXPECT_TRUE(FPDFPage_InsertObject(page.get(), text_object2));
   EXPECT_TRUE(FPDFPage_GenerateContent(page.get()));
   {
+    static constexpr char kBottomTextAddedBoldTextPng[] =
+        "bottom_text_added_bold_text";
     ScopedFPDFBitmap page_bitmap = RenderPage(page.get());
-    const char* checksum = []() {
-      if (CFX_DefaultRenderDevice::UseSkiaRenderer()) {
-#if BUILDFLAG(IS_WIN)
-        return "667f74c7cbf72c75bce303ca2de975a3";
-#elif BUILDFLAG(IS_APPLE)
-        return "86d51a764615b843465695786e92fec5";
-#else
-        return "3fa05f8935a43a38a8923e9d5fb94365";
-#endif
-      }
-#if BUILDFLAG(IS_APPLE)
-      return "983baaa1f688eff7a14b1bf91c171a1a";
-#else
-      return "161523e196eb5341604cd73e12c97922";
-#endif
-    }();
-    CompareBitmap(page_bitmap.get(), 612, 792, checksum);
+    CompareBitmapWithExpectationSuffix(page_bitmap.get(),
+                                       kBottomTextAddedBoldTextPng);
 
     EXPECT_TRUE(FPDF_SaveAsCopy(document(), this, 0));
-    VerifySavedDocument(612, 792, checksum);
+    VerifySavedDocumentWithExpectationSuffix(kBottomTextAddedBoldTextPng);
   }
 
   // And some randomly transformed text
@@ -2778,30 +2996,18 @@ TEST_F(FPDFEditEmbedderTest, AddStandardFontText) {
   ScopedFPDFWideString text3 = GetFPDFWideString(L"Can you read me? <:)>");
   EXPECT_TRUE(FPDFText_SetText(text_object3, text3.get()));
   FPDFPageObj_Transform(text_object3, 1, 1.5, 2, 0.5, 200, 200);
-  FPDFPage_InsertObject(page.get(), text_object3);
+  EXPECT_TRUE(FPDFPage_InsertObject(page.get(), text_object3));
   EXPECT_TRUE(FPDFPage_GenerateContent(page.get()));
   {
+    static constexpr char kBottomTextAddedBoldAndStretchedTextPng[] =
+        "bottom_text_added_bold_and_stretched_text";
     ScopedFPDFBitmap page_bitmap = RenderPage(page.get());
-    const char* checksum = []() {
-      if (CFX_DefaultRenderDevice::UseSkiaRenderer()) {
-#if BUILDFLAG(IS_WIN)
-        return "4695b3de213d6795a591f27cd8d86e26";
-#elif BUILDFLAG(IS_APPLE)
-        return "422f1384c13e95c218498a8f18b9e5a7";
-#else
-        return "63385a217934d9ee9e17ef4d7f7b2128";
-#endif
-      }
-#if BUILDFLAG(IS_APPLE)
-      return "e0b3493c5c16e41d0d892ffb48e63fba";
-#else
-      return "1fbf772dca8d82b960631e6683934964";
-#endif
-    }();
-    CompareBitmap(page_bitmap.get(), 612, 792, checksum);
+    CompareBitmapWithExpectationSuffix(page_bitmap.get(),
+                                       kBottomTextAddedBoldAndStretchedTextPng);
 
     EXPECT_TRUE(FPDF_SaveAsCopy(document(), this, 0));
-    VerifySavedDocument(612, 792, checksum);
+    VerifySavedDocumentWithExpectationSuffix(
+        kBottomTextAddedBoldAndStretchedTextPng);
   }
 
   FS_MATRIX matrix;
@@ -2820,6 +3026,65 @@ TEST_F(FPDFEditEmbedderTest, AddStandardFontText) {
   // TODO(npm): FPDF_SaveAsCopy not giving the desired result after this.
 }
 
+TEST_F(FPDFEditEmbedderTest, SetFontSize) {
+  ScopedFPDFPage page(FPDFPage_New(CreateNewDocument(), 0, 612, 792));
+  ScopedFPDFPageObject text_object(
+      FPDFPageObj_NewTextObj(document(), "Arial", 12.0f));
+  ASSERT_TRUE(text_object);
+
+  // Round-trip: Get -> Set -> Get returns the new value.
+  {
+    float size = -1;
+    ASSERT_TRUE(FPDFTextObj_GetFontSize(text_object.get(), &size));
+    EXPECT_EQ(12.0f, size);
+
+    EXPECT_TRUE(FPDFTextObj_SetFontSize(text_object.get(), 24.0f));
+    ASSERT_TRUE(FPDFTextObj_GetFontSize(text_object.get(), &size));
+    EXPECT_EQ(24.0f, size);
+
+    // Zero is permitted (mirrors FPDFPageObj_NewTextObj at size 0).
+    EXPECT_TRUE(FPDFTextObj_SetFontSize(text_object.get(), 0.0f));
+    ASSERT_TRUE(FPDFTextObj_GetFontSize(text_object.get(), &size));
+    EXPECT_EQ(0.0f, size);
+  }
+
+  // Rejection: negative and null leave the prior value alone.
+  {
+    EXPECT_TRUE(FPDFTextObj_SetFontSize(text_object.get(), 18.0f));
+    float size = -1;
+    ASSERT_TRUE(FPDFTextObj_GetFontSize(text_object.get(), &size));
+    EXPECT_EQ(18.0f, size);
+
+    EXPECT_FALSE(FPDFTextObj_SetFontSize(text_object.get(), -1.0f));
+    ASSERT_TRUE(FPDFTextObj_GetFontSize(text_object.get(), &size));
+    EXPECT_EQ(18.0f, size);
+
+    EXPECT_FALSE(FPDFTextObj_SetFontSize(nullptr, 32.0f));
+  }
+
+  // Persistence: the new size survives FPDF_SaveAsCopy + reload.
+  {
+    ScopedFPDFWideString text = GetFPDFWideString(L"hello");
+    EXPECT_TRUE(FPDFText_SetText(text_object.get(), text.get()));
+    FPDFPageObj_Transform(text_object.get(), 1, 0, 0, 1, 100, 100);
+    EXPECT_TRUE(FPDFTextObj_SetFontSize(text_object.get(), 36.0f));
+    EXPECT_TRUE(FPDFPage_InsertObject(page.get(), text_object.release()));
+    EXPECT_TRUE(FPDFPage_GenerateContent(page.get()));
+    EXPECT_TRUE(FPDF_SaveAsCopy(document(), this, 0));
+
+    ScopedSavedDoc saved_document = OpenScopedSavedDocument();
+    ASSERT_TRUE(saved_document);
+    ScopedSavedPage saved_page = LoadScopedSavedPage(0);
+    ASSERT_TRUE(saved_page);
+    ASSERT_EQ(1, FPDFPage_CountObjects(saved_page.get()));
+    FPDF_PAGEOBJECT saved_object = FPDFPage_GetObject(saved_page.get(), 0);
+    ASSERT_TRUE(saved_object);
+    float saved_size = -1;
+    ASSERT_TRUE(FPDFTextObj_GetFontSize(saved_object, &saved_size));
+    EXPECT_EQ(36.0f, saved_size);
+  }
+}
+
 TEST_F(FPDFEditEmbedderTest, AddStandardFontTextOfSizeZero) {
   // Start with a blank page
   ScopedFPDFPage page(FPDFPage_New(CreateNewDocument(), 0, 612, 792));
@@ -2836,15 +3101,15 @@ TEST_F(FPDFEditEmbedderTest, AddStandardFontTextOfSizeZero) {
   EXPECT_TRUE(FPDFTextObj_GetFontSize(text_object, &size));
   EXPECT_EQ(0.0f, size);
 
-  FPDFPage_InsertObject(page.get(), text_object);
+  EXPECT_TRUE(FPDFPage_InsertObject(page.get(), text_object));
   EXPECT_TRUE(FPDFPage_GenerateContent(page.get()));
+  using pdfium::kBlankPage612By792Png;
   {
     ScopedFPDFBitmap page_bitmap = RenderPage(page.get());
-    CompareBitmap(page_bitmap.get(), 612, 792,
-                  pdfium::kBlankPage612By792Checksum);
+    CompareBitmap(page_bitmap.get(), kBlankPage612By792Png);
 
     EXPECT_TRUE(FPDF_SaveAsCopy(document(), this, 0));
-    VerifySavedDocument(612, 792, pdfium::kBlankPage612By792Checksum);
+    VerifySavedDocument(kBlankPage612By792Png);
   }
 }
 
@@ -2865,29 +3130,8 @@ TEST_F(FPDFEditEmbedderTest, GetTextRenderMode) {
 }
 
 TEST_F(FPDFEditEmbedderTest, SetTextRenderMode) {
-  const char* original_checksum = []() {
-    if (CFX_DefaultRenderDevice::UseSkiaRenderer()) {
-#if BUILDFLAG(IS_WIN)
-      return "e17a6453cb48a600f180c5907c4ea02e";
-#elif BUILDFLAG(IS_APPLE)
-      return "e2d5c32499173c0ff939ad2e7fc01fd6";
-#else
-      return "48c7f21b2a1a1bbeab24cccccc131e47";
-#endif
-    }
-#if BUILDFLAG(IS_APPLE)
-    return "c488514ce0fc949069ff560407edacd2";
-#else
-    return "97a4fcf3c9581e19917895631af31d41";
-#endif
-  }();
-  const char* stroke_checksum = []() {
-    if (CFX_DefaultRenderDevice::UseSkiaRenderer()) {
-      return "d16eb1bb4748eeb5fb801594da70d519";
-    }
-    return "e06ee84aeebe926e8c980b7822027e8a";
-  }();
-
+  static constexpr char kTextRenderModeStrokeModePng[] =
+      "text_render_mode_stroke_mode";
   {
     ASSERT_TRUE(OpenDocument("text_render_mode.pdf"));
     ScopedPage page = LoadScopedPage(0);
@@ -2897,7 +3141,7 @@ TEST_F(FPDFEditEmbedderTest, SetTextRenderMode) {
     // Check the bitmap
     {
       ScopedFPDFBitmap page_bitmap = RenderPage(page.get());
-      CompareBitmap(page_bitmap.get(), 612, 446, original_checksum);
+      CompareBitmapWithExpectationSuffix(page_bitmap.get(), "text_render_mode");
     }
 
     // Cannot set on a null object.
@@ -2923,7 +3167,8 @@ TEST_F(FPDFEditEmbedderTest, SetTextRenderMode) {
     // Check that bitmap displays changed content
     {
       ScopedFPDFBitmap page_bitmap = RenderPage(page.get());
-      CompareBitmap(page_bitmap.get(), 612, 446, stroke_checksum);
+      CompareBitmapWithExpectationSuffix(page_bitmap.get(),
+                                         kTextRenderModeStrokeModePng);
     }
 
     // Save a copy.
@@ -2934,20 +3179,19 @@ TEST_F(FPDFEditEmbedderTest, SetTextRenderMode) {
   {
     // Open the saved copy and render it. Check that the changed text render
     // mode is kept in the saved copy.
-    ASSERT_TRUE(OpenSavedDocument());
-    FPDF_PAGE saved_page = LoadSavedPage(0);
+    ScopedSavedDoc saved_document = OpenScopedSavedDocument();
+    ASSERT_TRUE(saved_document);
+    ScopedSavedPage saved_page = LoadScopedSavedPage(0);
     ASSERT_TRUE(saved_page);
 
-    FPDF_PAGEOBJECT page_object = FPDFPage_GetObject(saved_page, 0);
+    FPDF_PAGEOBJECT page_object = FPDFPage_GetObject(saved_page.get(), 0);
     EXPECT_TRUE(page_object);
     EXPECT_EQ(FPDF_TEXTRENDERMODE_STROKE,
               FPDFTextObj_GetTextRenderMode(page_object));
 
-    ScopedFPDFBitmap bitmap = RenderSavedPage(saved_page);
-    CompareBitmap(bitmap.get(), 612, 446, stroke_checksum);
-
-    CloseSavedPage(saved_page);
-    CloseSavedDocument();
+    ScopedFPDFBitmap bitmap = RenderSavedPage(saved_page.get());
+    CompareBitmapWithExpectationSuffix(bitmap.get(),
+                                       kTextRenderModeStrokeModePng);
   }
 }
 
@@ -3245,39 +3489,6 @@ TEST_F(FPDFEditEmbedderTest, FormGetObjects) {
 }
 
 TEST_F(FPDFEditEmbedderTest, ModifyFormObject) {
-  const char* orig_checksum = []() {
-    if (CFX_DefaultRenderDevice::UseSkiaRenderer()) {
-#if BUILDFLAG(IS_WIN)
-      return "9d0ca0d471efc12950f337a867ab1694";
-#elif BUILDFLAG(IS_APPLE)
-      return "4cfff1919007a7faf099be5cc2cea00a";
-#else
-      return "1c6dae4b04fea7430a791135721eaba5";
-#endif
-    }
-#if BUILDFLAG(IS_APPLE)
-    return "a637057185f50aac1aa5490f726aef95";
-#else
-    return "34a9ec0a9581a7970e073c0bcc4ca676";
-#endif
-  }();
-  const char* new_checksum = []() {
-    if (CFX_DefaultRenderDevice::UseSkiaRenderer()) {
-#if BUILDFLAG(IS_WIN)
-      return "dbebf244eb706dfebfd0594c23e993a9";
-#elif BUILDFLAG(IS_APPLE)
-      return "eb88a6842f5e12f5180385261db1f81d";
-#else
-      return "7282fe98693c0a7ad2c1b3f3f9563977";
-#endif
-    }
-#if BUILDFLAG(IS_APPLE)
-    return "8ad9d79b02b609ff734e2a2195c96e2d";
-#else
-    return "609b5632a21c886fa93182dbc290bf7a";
-#endif
-  }();
-
   ASSERT_TRUE(OpenDocument("form_object.pdf"));
   ScopedPage page = LoadScopedPage(0);
   ASSERT_TRUE(page);
@@ -3285,7 +3496,7 @@ TEST_F(FPDFEditEmbedderTest, ModifyFormObject) {
 
   {
     ScopedFPDFBitmap bitmap = RenderLoadedPage(page.get());
-    CompareBitmap(bitmap.get(), 62, 69, orig_checksum);
+    CompareBitmapWithExpectationSuffix(bitmap.get(), "form_object");
   }
 
   FPDF_PAGEOBJECT form = FPDFPage_GetObject(page.get(), 0);
@@ -3294,13 +3505,14 @@ TEST_F(FPDFEditEmbedderTest, ModifyFormObject) {
   FPDFPageObj_Transform(form, 0.5, 0, 0, 0.5, 0, 0);
   EXPECT_TRUE(FPDFPage_GenerateContent(page.get()));
 
+  static constexpr char kFormObjectScaledPng[] = "form_object_scaled";
   {
     ScopedFPDFBitmap bitmap = RenderLoadedPage(page.get());
-    CompareBitmap(bitmap.get(), 62, 69, new_checksum);
+    CompareBitmapWithExpectationSuffix(bitmap.get(), kFormObjectScaledPng);
   }
 
   EXPECT_TRUE(FPDF_SaveAsCopy(document(), this, 0));
-  VerifySavedDocument(62, 69, new_checksum);
+  VerifySavedDocumentWithExpectationSuffix(kFormObjectScaledPng);
 }
 
 // Tests adding text from standard font using FPDFText_LoadStandardFont.
@@ -3319,9 +3531,9 @@ TEST_F(FPDFEditEmbedderTest, AddStandardFontText2) {
   ScopedFPDFWideString text = GetFPDFWideString(kBottomText);
   EXPECT_TRUE(FPDFText_SetText(text_object, text.get()));
   FPDFPageObj_Transform(text_object, 1, 0, 0, 1, 20, 20);
-  FPDFPage_InsertObject(page.get(), text_object);
+  EXPECT_TRUE(FPDFPage_InsertObject(page.get(), text_object));
   ScopedFPDFBitmap page_bitmap = RenderPage(page.get());
-  CompareBitmap(page_bitmap.get(), 612, 792, BottomTextChecksum());
+  CompareBitmapWithExpectationSuffix(page_bitmap.get(), kBottomTextPng);
 }
 
 TEST_F(FPDFEditEmbedderTest, LoadStandardFonts) {
@@ -3372,7 +3584,7 @@ TEST_F(FPDFEditEmbedderTest, GraphicsData) {
   // Create a rect with nontrivial graphics
   FPDF_PAGEOBJECT rect1 = FPDFPageObj_CreateNewRect(10, 10, 100, 100);
   FPDFPageObj_SetBlendMode(rect1, "Color");
-  FPDFPage_InsertObject(page.get(), rect1);
+  EXPECT_TRUE(FPDFPage_InsertObject(page.get(), rect1));
   EXPECT_TRUE(FPDFPage_GenerateContent(page.get()));
 
   // Check that the ExtGState was created
@@ -3388,7 +3600,7 @@ TEST_F(FPDFEditEmbedderTest, GraphicsData) {
   // Only alpha, the last component, matters for the graphics dictionary. And
   // the default value is 255.
   EXPECT_TRUE(FPDFPageObj_SetFillColor(text1, 100, 100, 100, 255));
-  FPDFPage_InsertObject(page.get(), text1);
+  EXPECT_TRUE(FPDFPage_InsertObject(page.get(), text1));
   EXPECT_TRUE(FPDFPage_GenerateContent(page.get()));
   EXPECT_THAT(graphics_dict->GetKeys(),
               UnorderedElementsAreArray({"FXE1", "FXE2"}));
@@ -3396,7 +3608,7 @@ TEST_F(FPDFEditEmbedderTest, GraphicsData) {
   // Add a text object increasing the size of the graphics dictionary
   FPDF_PAGEOBJECT text2 =
       FPDFPageObj_NewTextObj(document(), "Times-Roman", 12.0f);
-  FPDFPage_InsertObject(page.get(), text2);
+  EXPECT_TRUE(FPDFPage_InsertObject(page.get(), text2));
   FPDFPageObj_SetBlendMode(text2, "Darken");
   EXPECT_TRUE(FPDFPageObj_SetFillColor(text2, 0, 0, 255, 150));
   EXPECT_TRUE(FPDFPage_GenerateContent(page.get()));
@@ -3407,7 +3619,7 @@ TEST_F(FPDFEditEmbedderTest, GraphicsData) {
   FPDF_PAGEOBJECT path = FPDFPageObj_CreateNewPath(400, 100);
   FPDFPageObj_SetBlendMode(path, "Darken");
   EXPECT_TRUE(FPDFPageObj_SetFillColor(path, 200, 200, 100, 150));
-  FPDFPage_InsertObject(page.get(), path);
+  EXPECT_TRUE(FPDFPage_InsertObject(page.get(), path));
   EXPECT_TRUE(FPDFPage_GenerateContent(page.get()));
   EXPECT_THAT(graphics_dict->GetKeys(),
               UnorderedElementsAreArray({"FXE1", "FXE2", "FXE3"}));
@@ -3417,25 +3629,28 @@ TEST_F(FPDFEditEmbedderTest, GraphicsData) {
   FPDFPageObj_SetBlendMode(rect2, "Darken");
   EXPECT_TRUE(FPDFPageObj_SetFillColor(rect2, 0, 0, 255, 150));
   EXPECT_TRUE(FPDFPageObj_SetStrokeColor(rect2, 0, 0, 0, 200));
-  FPDFPage_InsertObject(page.get(), rect2);
+  EXPECT_TRUE(FPDFPage_InsertObject(page.get(), rect2));
   EXPECT_TRUE(FPDFPage_GenerateContent(page.get()));
   EXPECT_THAT(graphics_dict->GetKeys(),
               UnorderedElementsAreArray({"FXE1", "FXE2", "FXE3", "FXE4"}));
 }
 
 TEST_F(FPDFEditEmbedderTest, DoubleGenerating) {
+  static constexpr char kRedRectangleAlphaPng[] = "red_rectangle_alpha";
+  static constexpr char kBlueRectangleAlphaPng[] = "blue_rectangle_alpha";
+
   // Start with a blank page
-  FPDF_PAGE page = FPDFPage_New(CreateNewDocument(), 0, 612, 792);
+  ScopedFPDFPage page(FPDFPage_New(CreateNewDocument(), 0, 612, 792));
 
   // Add a red rectangle with some non-default alpha
   FPDF_PAGEOBJECT rect = FPDFPageObj_CreateNewRect(10, 10, 100, 100);
   EXPECT_TRUE(FPDFPageObj_SetFillColor(rect, 255, 0, 0, 128));
   EXPECT_TRUE(FPDFPath_SetDrawMode(rect, FPDF_FILLMODE_WINDING, 0));
-  FPDFPage_InsertObject(page, rect);
-  EXPECT_TRUE(FPDFPage_GenerateContent(page));
+  EXPECT_TRUE(FPDFPage_InsertObject(page.get(), rect));
+  EXPECT_TRUE(FPDFPage_GenerateContent(page.get()));
 
   // Check the ExtGState
-  CPDF_Page* cpage = CPDFPageFromFPDFPage(page);
+  CPDF_Page* cpage = CPDFPageFromFPDFPage(page.get());
   RetainPtr<const CPDF_Dictionary> graphics_dict =
       cpage->GetResources()->GetDictFor("ExtGState");
   ASSERT_TRUE(graphics_dict);
@@ -3444,33 +3659,30 @@ TEST_F(FPDFEditEmbedderTest, DoubleGenerating) {
 
   // Check the bitmap
   {
-    ScopedFPDFBitmap page_bitmap = RenderPage(page);
-    CompareBitmap(page_bitmap.get(), 612, 792,
-                  "5384da3406d62360ffb5cac4476fff1c");
+    ScopedFPDFBitmap page_bitmap = RenderPage(page.get());
+    CompareBitmap(page_bitmap.get(), kRedRectangleAlphaPng);
   }
 
   // Never mind, my new favorite color is blue, increase alpha.
   // The red graphics state goes away.
   EXPECT_TRUE(FPDFPageObj_SetFillColor(rect, 0, 0, 255, 180));
-  EXPECT_TRUE(FPDFPage_GenerateContent(page));
+  EXPECT_TRUE(FPDFPage_GenerateContent(page.get()));
   EXPECT_THAT(graphics_dict->GetKeys(),
               UnorderedElementsAreArray({"FXE1", "FXE3"}));
 
   // Check that bitmap displays changed content
   {
-    ScopedFPDFBitmap page_bitmap = RenderPage(page);
-    CompareBitmap(page_bitmap.get(), 612, 792,
-                  "2e51656f5073b0bee611d9cd086aa09c");
+    ScopedFPDFBitmap page_bitmap = RenderPage(page.get());
+    CompareBitmap(page_bitmap.get(), kBlueRectangleAlphaPng);
   }
 
   // And now generate, without changes
-  EXPECT_TRUE(FPDFPage_GenerateContent(page));
+  EXPECT_TRUE(FPDFPage_GenerateContent(page.get()));
   EXPECT_THAT(graphics_dict->GetKeys(),
               UnorderedElementsAreArray({"FXE1", "FXE3"}));
   {
-    ScopedFPDFBitmap page_bitmap = RenderPage(page);
-    CompareBitmap(page_bitmap.get(), 612, 792,
-                  "2e51656f5073b0bee611d9cd086aa09c");
+    ScopedFPDFBitmap page_bitmap = RenderPage(page.get());
+    CompareBitmap(page_bitmap.get(), kBlueRectangleAlphaPng);
   }
 
   // Add some text to the page, which starts out with no fonts.
@@ -3483,8 +3695,8 @@ TEST_F(FPDFEditEmbedderTest, DoubleGenerating) {
       GetFPDFWideString(L"Something something #text# something");
   EXPECT_TRUE(FPDFText_SetText(text_object, text.get()));
   FPDFPageObj_Transform(text_object, 1, 0, 0, 1, 300, 300);
-  FPDFPage_InsertObject(page, text_object);
-  EXPECT_TRUE(FPDFPage_GenerateContent(page));
+  EXPECT_TRUE(FPDFPage_InsertObject(page.get(), text_object));
+  EXPECT_TRUE(FPDFPage_GenerateContent(page.get()));
 
   // After generating the content, there should now be a font resource.
   font_dict = cpage->GetResources()->GetDictFor("Font");
@@ -3494,11 +3706,10 @@ TEST_F(FPDFEditEmbedderTest, DoubleGenerating) {
   EXPECT_THAT(font_dict->GetKeys(), UnorderedElementsAreArray({"FXF1"}));
 
   // Generate yet again, check dicts are reasonably sized
-  EXPECT_TRUE(FPDFPage_GenerateContent(page));
+  EXPECT_TRUE(FPDFPage_GenerateContent(page.get()));
   EXPECT_THAT(graphics_dict->GetKeys(),
               UnorderedElementsAreArray({"FXE1", "FXE3"}));
   EXPECT_THAT(font_dict->GetKeys(), UnorderedElementsAreArray({"FXF1"}));
-  FPDF_ClosePage(page);
 }
 
 TEST_F(FPDFEditEmbedderTest, LoadSimpleType1Font) {
@@ -3665,7 +3876,7 @@ TEST_F(FPDFEditEmbedderTest, NormalizeNegativeRotation) {
 
 TEST_F(FPDFEditEmbedderTest, AddTrueTypeFontText) {
   // Start with a blank page
-  FPDF_PAGE page = FPDFPage_New(CreateNewDocument(), 0, 612, 792);
+  ScopedFPDFPage page(FPDFPage_New(CreateNewDocument(), 0, 612, 792));
   {
     RetainPtr<CPDF_Font> stock_font =
         CPDF_Font::GetStockFont(cpdf_doc(), "Arial");
@@ -3681,9 +3892,9 @@ TEST_F(FPDFEditEmbedderTest, AddTrueTypeFontText) {
     ScopedFPDFWideString text = GetFPDFWideString(kLoadedFontText);
     EXPECT_TRUE(FPDFText_SetText(text_object, text.get()));
     FPDFPageObj_Transform(text_object, 1, 0, 0, 1, 400, 400);
-    FPDFPage_InsertObject(page, text_object);
-    ScopedFPDFBitmap page_bitmap = RenderPage(page);
-    CompareBitmap(page_bitmap.get(), 612, 792, LoadedFontTextChecksum());
+    EXPECT_TRUE(FPDFPage_InsertObject(page.get(), text_object));
+    ScopedFPDFBitmap page_bitmap = RenderPage(page.get());
+    CompareBitmapWithExpectationSuffix(page_bitmap.get(), kLoadedTextPng);
 
     // Add some more text, same font
     FPDF_PAGEOBJECT text_object2 =
@@ -3691,32 +3902,16 @@ TEST_F(FPDFEditEmbedderTest, AddTrueTypeFontText) {
     ScopedFPDFWideString text2 = GetFPDFWideString(L"Bigger font size");
     EXPECT_TRUE(FPDFText_SetText(text_object2, text2.get()));
     FPDFPageObj_Transform(text_object2, 1, 0, 0, 1, 200, 200);
-    FPDFPage_InsertObject(page, text_object2);
+    EXPECT_TRUE(FPDFPage_InsertObject(page.get(), text_object2));
   }
-  ScopedFPDFBitmap page_bitmap2 = RenderPage(page);
-  const char* insert_true_type_checksum = []() {
-    if (CFX_DefaultRenderDevice::UseSkiaRenderer()) {
-#if BUILDFLAG(IS_WIN)
-      return "7e44d135666d8bfcef5cdb4c8161fd4b";
-#elif BUILDFLAG(IS_APPLE)
-      return "6bab7f663daca1aab63d787a0f5cb33b";
-#else
-      return "4f9a6c7752ac7d4e4c731260fdb5af15";
-#endif
-    }
-#if BUILDFLAG(IS_APPLE)
-    return "c7e2271a7f30e5b919a13ead47cea105";
-#else
-    return "683f4a385a891494100192cb338b11f0";
-#endif
-  }();
-  CompareBitmap(page_bitmap2.get(), 612, 792, insert_true_type_checksum);
+  static constexpr char kTruetypeFontTextPng[] = "truetype_font_text";
+  ScopedFPDFBitmap page_bitmap2 = RenderPage(page.get());
+  CompareBitmapWithExpectationSuffix(page_bitmap2.get(), kTruetypeFontTextPng);
 
-  EXPECT_TRUE(FPDFPage_GenerateContent(page));
+  EXPECT_TRUE(FPDFPage_GenerateContent(page.get()));
   EXPECT_TRUE(FPDF_SaveAsCopy(document(), this, 0));
-  FPDF_ClosePage(page);
 
-  VerifySavedDocument(612, 792, insert_true_type_checksum);
+  VerifySavedDocumentWithExpectationSuffix(kTruetypeFontTextPng);
 }
 
 TEST_F(FPDFEditEmbedderTest, TransformAnnot) {
@@ -3741,12 +3936,12 @@ TEST_F(FPDFEditEmbedderTest, TransformAnnot) {
 #if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS)
 TEST_F(FPDFEditEmbedderTest, AddCIDFontText) {
   // Start with a blank page
-  FPDF_PAGE page = FPDFPage_New(CreateNewDocument(), 0, 612, 792);
+  ScopedFPDFPage page(FPDFPage_New(CreateNewDocument(), 0, 612, 792));
   CFX_Font cid_font;
   {
-    // First, get the data from the font
-    cid_font.LoadSubst("Noto Sans CJK JP", true, 0, 400, 0,
-                       FX_CodePage::kShiftJIS, false);
+    // First, get the face data from the font
+    cid_font.LoadSubstFace("Noto Sans CJK JP", true, 0, 400, 0,
+                           FX_CodePage::kShiftJIS, false);
     EXPECT_EQ("Noto Sans CJK JP", cid_font.GetFamilyName());
     pdfium::span<const uint8_t> span = cid_font.GetFontSpan();
 
@@ -3763,7 +3958,7 @@ TEST_F(FPDFEditEmbedderTest, AddCIDFontText) {
     ScopedFPDFWideString text = GetFPDFWideString(wstr);
     EXPECT_TRUE(FPDFText_SetText(text_object, text.get()));
     FPDFPageObj_Transform(text_object, 1, 0, 0, 1, 200, 200);
-    FPDFPage_InsertObject(page, text_object);
+    EXPECT_TRUE(FPDFPage_InsertObject(page.get(), text_object));
 
     // And add some Japanese characters
     FPDF_PAGEOBJECT text_object2 =
@@ -3775,28 +3970,22 @@ TEST_F(FPDFEditEmbedderTest, AddCIDFontText) {
     ScopedFPDFWideString text2 = GetFPDFWideString(wstr2);
     EXPECT_TRUE(FPDFText_SetText(text_object2, text2.get()));
     FPDFPageObj_Transform(text_object2, 1, 0, 0, 1, 100, 500);
-    FPDFPage_InsertObject(page, text_object2);
+    EXPECT_TRUE(FPDFPage_InsertObject(page.get(), text_object2));
   }
 
   // Check that the text renders properly.
-  const char* checksum = []() {
-    if (CFX_DefaultRenderDevice::UseSkiaRenderer()) {
-      return "2e174d17de96a760d42ca3a06acbf36a";
-    }
-    return "84d31d11b76845423a2cfc1879c0fbb9";
-  }();
-
+  static constexpr char kJapaneseCidFontTextPng[] = "japanese_cid_font_text";
   {
-    ScopedFPDFBitmap page_bitmap = RenderPage(page);
-    CompareBitmap(page_bitmap.get(), 612, 792, checksum);
+    ScopedFPDFBitmap page_bitmap = RenderPage(page.get());
+    CompareBitmapWithExpectationSuffix(page_bitmap.get(),
+                                       kJapaneseCidFontTextPng);
   }
 
-  // Save the document, close the page.
-  EXPECT_TRUE(FPDFPage_GenerateContent(page));
+  // Save the document.
+  EXPECT_TRUE(FPDFPage_GenerateContent(page.get()));
   EXPECT_TRUE(FPDF_SaveAsCopy(document(), this, 0));
-  FPDF_ClosePage(page);
 
-  VerifySavedDocument(612, 792, checksum);
+  VerifySavedDocumentWithExpectationSuffix(kJapaneseCidFontTextPng);
 }
 #endif  // BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS)
 
@@ -3805,9 +3994,9 @@ TEST_F(FPDFEditEmbedderTest, LoadCidType2FontCustom) {
   // of the font data is provided by the caller, instead of being generated.
   CreateEmptyDocument();
   ScopedFPDFPage page(FPDFPage_New(document(), 0, 400, 400));
-  std::string font_path;
-  ASSERT_TRUE(PathService::GetThirdPartyFilePath(
-      "NotoSansCJK/NotoSansSC-Regular.subset.otf", &font_path));
+  std::string font_path = PathService::GetThirdPartyFilePath(
+      "NotoSansCJK/NotoSansSC-Regular.subset.otf");
+  ASSERT_FALSE(font_path.empty());
 
   std::vector<uint8_t> font_data = GetFileContents(font_path.c_str());
   ASSERT_FALSE(font_data.empty());
@@ -3862,21 +4051,21 @@ end
   EXPECT_TRUE(FPDFText_SetText(text_object, text.get()));
 
   FPDFPageObj_Transform(text_object, 1, 0, 0, 1, 50, 200);
-  FPDFPage_InsertObject(page.get(), text_object);
+  EXPECT_TRUE(FPDFPage_InsertObject(page.get(), text_object));
   EXPECT_TRUE(FPDFPage_GenerateContent(page.get()));
 
   ScopedFPDFBitmap page_bitmap = RenderPage(page.get());
-  CompareBitmap(page_bitmap.get(), 400, 400, NotoSansSCChecksum());
+  CompareBitmapWithExpectationSuffix(page_bitmap.get(), kNotoSansScPng);
 
   ASSERT_TRUE(FPDF_SaveAsCopy(document(), this, 0));
-  VerifySavedDocument(400, 400, NotoSansSCChecksum());
+  VerifySavedDocumentWithExpectationSuffix(kNotoSansScPng);
 }
 
 TEST_F(FPDFEditEmbedderTest, LoadCidType2FontCustomGeneratedWidths) {
   CreateEmptyDocument();
-  std::string font_path;
-  ASSERT_TRUE(PathService::GetThirdPartyFilePath(
-      "NotoSansCJK/NotoSansSC-Regular.subset.otf", &font_path));
+  std::string font_path = PathService::GetThirdPartyFilePath(
+      "NotoSansCJK/NotoSansSC-Regular.subset.otf");
+  ASSERT_FALSE(font_path.empty());
 
   std::vector<uint8_t> font_data = GetFileContents(font_path.c_str());
   ASSERT_FALSE(font_data.empty());
@@ -3949,12 +4138,7 @@ TEST_F(FPDFEditEmbedderTest, LoadCidType2FontWithBadParameters) {
 }
 
 TEST_F(FPDFEditEmbedderTest, SaveAndRender) {
-  const char* checksum = []() {
-    if (CFX_DefaultRenderDevice::UseSkiaRenderer()) {
-      return "edd4aed776c0eaf8c79dd24d9654af95";
-    }
-    return "3c20472b0552c0c22b88ab1ed8c6202b";
-  }();
+  static constexpr char kBug779Png[] = "bug_779";
   {
     ASSERT_TRUE(OpenDocument("bug_779.pdf"));
     ScopedPage page = LoadScopedPage(0);
@@ -3963,7 +4147,7 @@ TEST_F(FPDFEditEmbedderTest, SaveAndRender) {
     // Now add a more complex green path.
     FPDF_PAGEOBJECT green_path = FPDFPageObj_CreateNewPath(20, 20);
     EXPECT_TRUE(FPDFPageObj_SetFillColor(green_path, 0, 255, 0, 200));
-    // TODO(npm): stroking will cause the checksums to differ.
+    // TODO(npm): stroking will cause the rendering to differ.
     EXPECT_TRUE(FPDFPath_SetDrawMode(green_path, FPDF_FILLMODE_WINDING, 0));
     EXPECT_TRUE(FPDFPath_LineTo(green_path, 20, 63));
     EXPECT_TRUE(FPDFPath_BezierTo(green_path, 55, 55, 78, 78, 90, 90));
@@ -3971,16 +4155,16 @@ TEST_F(FPDFEditEmbedderTest, SaveAndRender) {
     EXPECT_TRUE(FPDFPath_LineTo(green_path, 133, 33));
     EXPECT_TRUE(FPDFPath_BezierTo(green_path, 38, 33, 39, 36, 40, 40));
     EXPECT_TRUE(FPDFPath_Close(green_path));
-    FPDFPage_InsertObject(page.get(), green_path);
+    EXPECT_TRUE(FPDFPage_InsertObject(page.get(), green_path));
     ScopedFPDFBitmap page_bitmap = RenderLoadedPage(page.get());
-    CompareBitmap(page_bitmap.get(), 612, 792, checksum);
+    CompareBitmapWithFuzzyExpectationSuffix(page_bitmap.get(), kBug779Png);
 
     // Now save the result, closing the page and document
     EXPECT_TRUE(FPDFPage_GenerateContent(page.get()));
     EXPECT_TRUE(FPDF_SaveAsCopy(document(), this, 0));
   }
 
-  VerifySavedDocument(612, 792, checksum);
+  VerifySavedDocumentWithFuzzyExpectationSuffix(kBug779Png);
 }
 
 TEST_F(FPDFEditEmbedderTest, AddMark) {
@@ -4005,14 +4189,12 @@ TEST_F(FPDFEditEmbedderTest, AddMark) {
   EXPECT_TRUE(FPDF_SaveAsCopy(document(), this, 0));
 
   // Re-open the file and check the new mark is present.
-  ASSERT_TRUE(OpenSavedDocument());
-  FPDF_PAGE saved_page = LoadSavedPage(0);
+  ScopedSavedDoc saved_document = OpenScopedSavedDocument();
+  ASSERT_TRUE(saved_document);
+  ScopedSavedPage saved_page = LoadScopedSavedPage(0);
   ASSERT_TRUE(saved_page);
 
-  CheckMarkCounts(saved_page, 1, 19, 8, 4, 9, 2);
-
-  CloseSavedPage(saved_page);
-  CloseSavedDocument();
+  CheckMarkCounts(saved_page.get(), 1, 19, 8, 4, 9, 2);
 }
 
 TEST_F(FPDFEditEmbedderTest, AddMarkCompressedStream) {
@@ -4024,7 +4206,7 @@ TEST_F(FPDFEditEmbedderTest, AddMarkCompressedStream) {
   // Render and check there are no marks.
   {
     ScopedFPDFBitmap page_bitmap = RenderPage(page.get());
-    CompareBitmap(page_bitmap.get(), 200, 200, HelloWorldChecksum());
+    CompareBitmapWithExpectationSuffix(page_bitmap.get(), kHelloWorldPng);
   }
   CheckMarkCounts(page.get(), 0, 2, 0, 0, 0, 0);
 
@@ -4038,7 +4220,7 @@ TEST_F(FPDFEditEmbedderTest, AddMarkCompressedStream) {
   // Render and check there is 1 mark.
   {
     ScopedFPDFBitmap page_bitmap = RenderPage(page.get());
-    CompareBitmap(page_bitmap.get(), 200, 200, HelloWorldChecksum());
+    CompareBitmapWithExpectationSuffix(page_bitmap.get(), kHelloWorldPng);
   }
   CheckMarkCounts(page.get(), 0, 2, 0, 0, 0, 1);
 
@@ -4047,18 +4229,91 @@ TEST_F(FPDFEditEmbedderTest, AddMarkCompressedStream) {
   EXPECT_TRUE(FPDF_SaveAsCopy(document(), this, 0));
 
   // Re-open the file and check the new mark is present.
-  ASSERT_TRUE(OpenSavedDocument());
-  FPDF_PAGE saved_page = LoadSavedPage(0);
+  ScopedSavedDoc saved_document = OpenScopedSavedDocument();
+  ASSERT_TRUE(saved_document);
+  ScopedSavedPage saved_page = LoadScopedSavedPage(0);
   ASSERT_TRUE(saved_page);
 
   {
-    ScopedFPDFBitmap page_bitmap = RenderPage(saved_page);
-    CompareBitmap(page_bitmap.get(), 200, 200, HelloWorldChecksum());
+    ScopedFPDFBitmap page_bitmap = RenderPage(saved_page.get());
+    CompareBitmapWithExpectationSuffix(page_bitmap.get(), kHelloWorldPng);
   }
-  CheckMarkCounts(saved_page, 0, 2, 0, 0, 0, 1);
+  CheckMarkCounts(saved_page.get(), 0, 2, 0, 0, 0, 1);
+}
 
-  CloseSavedPage(saved_page);
-  CloseSavedDocument();
+TEST_F(FPDFEditEmbedderTest, AddExistingMarkBadInputs) {
+  EXPECT_FALSE(FPDFPageObj_AddExistingMark(nullptr, nullptr));
+
+  ASSERT_TRUE(OpenDocument("hello_world.pdf"));
+  ScopedPage page = LoadScopedPage(0);
+  ASSERT_TRUE(page);
+  FPDF_PAGEOBJECT page_object1 = FPDFPage_GetObject(page.get(), 0);
+
+  // Null mark should error
+  EXPECT_FALSE(FPDFPageObj_AddExistingMark(page_object1, nullptr));
+
+  FPDF_PAGEOBJECTMARK mark = FPDFPageObj_AddMark(page_object1, "Prime");
+  EXPECT_TRUE(mark);
+  EXPECT_TRUE(FPDFPageObjMark_SetStringParam(document(), page_object1, mark,
+                                             "Test", "Hello"));
+
+  // Null object valid mark should error
+  EXPECT_FALSE(FPDFPageObj_AddExistingMark(nullptr, mark));
+}
+
+TEST_F(FPDFEditEmbedderTest, AddExistingMarkCompressedStream) {
+  // Load document with some text in a compressed stream.
+  ASSERT_TRUE(OpenDocument("hello_world_compressed_stream.pdf"));
+  ScopedPage page = LoadScopedPage(0);
+  ASSERT_TRUE(page);
+
+  // Render and check there are no marks.
+  {
+    ScopedFPDFBitmap page_bitmap = RenderPage(page.get());
+    CompareBitmapWithExpectationSuffix(page_bitmap.get(), kHelloWorldPng);
+  }
+  CheckMarkCounts(page.get(), 0, 2, 0, 0, 0, 0);
+
+  // Add a mark to the first page object
+  FPDF_PAGEOBJECT page_object1 = FPDFPage_GetObject(page.get(), 0);
+  FPDF_PAGEOBJECTMARK mark = FPDFPageObj_AddMark(page_object1, "Prime");
+  EXPECT_TRUE(mark);
+  EXPECT_TRUE(FPDFPageObjMark_SetStringParam(document(), page_object1, mark,
+                                             "Test", "Hello"));
+
+  // Render and check there is 1 mark.
+  {
+    ScopedFPDFBitmap page_bitmap = RenderPage(page.get());
+    CompareBitmapWithExpectationSuffix(page_bitmap.get(), kHelloWorldPng);
+  }
+  CheckMarkCounts(page.get(), 0, 2, 1, 0, 0, 0);
+
+  // Add the same bounds mark to the second object.
+  FPDF_PAGEOBJECT page_object2 = FPDFPage_GetObject(page.get(), 1);
+  EXPECT_TRUE(FPDFPageObj_AddExistingMark(page_object2, mark));
+
+  // Render and check there are 2 marks.
+  {
+    ScopedFPDFBitmap page_bitmap = RenderPage(page.get());
+    CompareBitmapWithExpectationSuffix(page_bitmap.get(), kHelloWorldPng);
+  }
+  CheckMarkCounts(page.get(), 0, 2, 2, 0, 0, 0);
+
+  // Save the file.
+  EXPECT_TRUE(FPDFPage_GenerateContent(page.get()));
+  EXPECT_TRUE(FPDF_SaveAsCopy(document(), this, 0));
+
+  // Re-open the file and check the new mark is present.
+  ScopedSavedDoc saved_document = OpenScopedSavedDocument();
+  ASSERT_TRUE(saved_document);
+  ScopedSavedPage saved_page = LoadScopedSavedPage(0);
+  ASSERT_TRUE(saved_page);
+
+  {
+    ScopedFPDFBitmap page_bitmap = RenderPage(saved_page.get());
+    CompareBitmapWithExpectationSuffix(page_bitmap.get(), kHelloWorldPng);
+  }
+  CheckMarkCounts(saved_page.get(), 0, 2, 2, 0, 0, 0);
 }
 
 TEST_F(FPDFEditEmbedderTest, SetMarkParam) {
@@ -4106,24 +4361,22 @@ TEST_F(FPDFEditEmbedderTest, SetMarkParam) {
   EXPECT_TRUE(FPDF_SaveAsCopy(document(), this, 0));
 
   // Re-open the file and cerify "Position" still maps to "End".
-  ASSERT_TRUE(OpenSavedDocument());
-  FPDF_PAGE saved_page = LoadSavedPage(0);
+  ScopedSavedDoc saved_document = OpenScopedSavedDocument();
+  ASSERT_TRUE(saved_document);
+  ScopedSavedPage saved_page = LoadScopedSavedPage(0);
   ASSERT_TRUE(saved_page);
 
-  CheckMarkCounts(saved_page, 1, kExpectedObjectCount, 8, 4, 9, 1);
-  page_object = FPDFPage_GetObject(saved_page, 18);
+  CheckMarkCounts(saved_page.get(), 1, kExpectedObjectCount, 8, 4, 9, 1);
+  page_object = FPDFPage_GetObject(saved_page.get(), 18);
   mark = FPDFPageObj_GetMark(page_object, 1);
   EXPECT_TRUE(FPDFPageObjMark_GetParamStringValue(
       mark, "Position", buffer, sizeof(buffer), &out_buffer_len));
   EXPECT_EQ(L"End", GetPlatformWString(buffer));
-
-  CloseSavedPage(saved_page);
-  CloseSavedDocument();
 }
 
 TEST_F(FPDFEditEmbedderTest, AddMarkedText) {
   // Start with a blank page.
-  FPDF_PAGE page = FPDFPage_New(CreateNewDocument(), 0, 612, 792);
+  ScopedFPDFPage page(FPDFPage_New(CreateNewDocument(), 0, 612, 792));
 
   RetainPtr<CPDF_Font> stock_font =
       CPDF_Font::GetStockFont(cpdf_doc(), "Arial");
@@ -4140,7 +4393,7 @@ TEST_F(FPDFEditEmbedderTest, AddMarkedText) {
   ScopedFPDFWideString text1 = GetFPDFWideString(kLoadedFontText);
   EXPECT_TRUE(FPDFText_SetText(text_object, text1.get()));
   FPDFPageObj_Transform(text_object, 1, 0, 0, 1, 400, 400);
-  FPDFPage_InsertObject(page, text_object);
+  EXPECT_TRUE(FPDFPage_InsertObject(page.get(), text_object));
 
   // Add a mark with the tag "TestMarkName" to that text.
   EXPECT_EQ(0, FPDFPageObj_CountMarks(text_object));
@@ -4201,24 +4454,23 @@ TEST_F(FPDFEditEmbedderTest, AddMarkedText) {
 
   // Render and check the bitmap is the expected one.
   {
-    ScopedFPDFBitmap page_bitmap = RenderPage(page);
-    CompareBitmap(page_bitmap.get(), 612, 792, LoadedFontTextChecksum());
+    ScopedFPDFBitmap page_bitmap = RenderPage(page.get());
+    CompareBitmapWithExpectationSuffix(page_bitmap.get(), kLoadedTextPng);
   }
 
   // Now save the result.
-  EXPECT_EQ(1, FPDFPage_CountObjects(page));
-  EXPECT_TRUE(FPDFPage_GenerateContent(page));
+  EXPECT_EQ(1, FPDFPage_CountObjects(page.get()));
+  EXPECT_TRUE(FPDFPage_GenerateContent(page.get()));
   EXPECT_TRUE(FPDF_SaveAsCopy(document(), this, 0));
 
-  FPDF_ClosePage(page);
-
   // Re-open the file and check the changes were kept in the saved .pdf.
-  ASSERT_TRUE(OpenSavedDocument());
-  FPDF_PAGE saved_page = LoadSavedPage(0);
+  ScopedSavedDoc saved_document = OpenScopedSavedDocument();
+  ASSERT_TRUE(saved_document);
+  ScopedSavedPage saved_page = LoadScopedSavedPage(0);
   ASSERT_TRUE(saved_page);
-  EXPECT_EQ(1, FPDFPage_CountObjects(saved_page));
+  EXPECT_EQ(1, FPDFPage_CountObjects(saved_page.get()));
 
-  text_object = FPDFPage_GetObject(saved_page, 0);
+  text_object = FPDFPage_GetObject(saved_page.get(), 0);
   EXPECT_TRUE(text_object);
   EXPECT_EQ(1, FPDFPageObj_CountMarks(text_object));
   mark = FPDFPageObj_GetMark(text_object, 0);
@@ -4229,9 +4481,76 @@ TEST_F(FPDFEditEmbedderTest, AddMarkedText) {
   EXPECT_EQ((14u + 1u) * 2, name_len);
   name = GetPlatformWString(buffer);
   EXPECT_EQ(L"Test Mark Name", name);
+}
 
-  CloseSavedPage(saved_page);
-  CloseSavedDocument();
+TEST_F(FPDFEditEmbedderTest, AddMarkedTextWithFloat) {
+  // Start with a blank page.
+  ScopedFPDFPage page(FPDFPage_New(CreateNewDocument(), 0, 612, 792));
+
+  RetainPtr<CPDF_Font> stock_font =
+      CPDF_Font::GetStockFont(cpdf_doc(), "Arial");
+  pdfium::span<const uint8_t> span = stock_font->GetFont()->GetFontSpan();
+  ScopedFPDFFont font(FPDFText_LoadFont(document(), span.data(), span.size(),
+                                        FPDF_FONT_TRUETYPE, 0));
+  ASSERT_TRUE(font.get());
+
+  // Add some text to the page.
+  FPDF_PAGEOBJECT text_object =
+      FPDFPageObj_CreateTextObj(document(), font.get(), 12.0f);
+
+  EXPECT_TRUE(text_object);
+  ScopedFPDFWideString text1 = GetFPDFWideString(kLoadedFontText);
+  EXPECT_TRUE(FPDFText_SetText(text_object, text1.get()));
+  FPDFPageObj_Transform(text_object, 1, 0, 0, 1, 400, 400);
+  EXPECT_TRUE(FPDFPage_InsertObject(page.get(), text_object));
+
+  // Add a mark with the tag "TestMark" to that text.
+  EXPECT_EQ(0, FPDFPageObj_CountMarks(text_object));
+  FPDF_PAGEOBJECTMARK mark = FPDFPageObj_AddMark(text_object, "TestMark");
+  EXPECT_TRUE(mark);
+  EXPECT_EQ(1, FPDFPageObj_CountMarks(text_object));
+
+  // Add a float parameter "Pi" with value 3.14159.
+  EXPECT_EQ(0, FPDFPageObjMark_CountParams(mark));
+  EXPECT_TRUE(FPDFPageObjMark_SetFloatParam(document(), text_object, mark, "Pi",
+                                            3.14159f));
+  EXPECT_EQ(1, FPDFPageObjMark_CountParams(mark));
+
+  // Check the parameter can be retrieved.
+  EXPECT_EQ(FPDF_OBJECT_NUMBER, FPDFPageObjMark_GetParamValueType(mark, "Pi"));
+  float float_value;
+  EXPECT_TRUE(FPDFPageObjMark_GetParamFloatValue(mark, "Pi", &float_value));
+  EXPECT_FLOAT_EQ(3.14159f, float_value);
+
+  // Render and check the bitmap is the expected one.
+  {
+    ScopedFPDFBitmap page_bitmap = RenderPage(page.get());
+    CompareBitmapWithExpectationSuffix(page_bitmap.get(), kLoadedTextPng);
+  }
+
+  // Now save the result.
+  EXPECT_EQ(1, FPDFPage_CountObjects(page.get()));
+  EXPECT_TRUE(FPDFPage_GenerateContent(page.get()));
+  EXPECT_TRUE(FPDF_SaveAsCopy(document(), this, 0));
+
+  // Re-open the file and check the changes were kept in the saved .pdf.
+  ScopedSavedDoc saved_document = OpenScopedSavedDocument();
+  ASSERT_TRUE(saved_document);
+  {
+    ScopedSavedPage saved_page = LoadScopedSavedPage(0);
+    ASSERT_TRUE(saved_page);
+    EXPECT_EQ(1, FPDFPage_CountObjects(saved_page.get()));
+
+    text_object = FPDFPage_GetObject(saved_page.get(), 0);
+    EXPECT_TRUE(text_object);
+    EXPECT_EQ(1, FPDFPageObj_CountMarks(text_object));
+    mark = FPDFPageObj_GetMark(text_object, 0);
+    EXPECT_TRUE(mark);
+
+    EXPECT_EQ(1, FPDFPageObjMark_CountParams(mark));
+    EXPECT_TRUE(FPDFPageObjMark_GetParamFloatValue(mark, "Pi", &float_value));
+    EXPECT_FLOAT_EQ(3.14159f, float_value);
+  }
 }
 
 TEST_F(FPDFEditEmbedderTest, MarkGetName) {
@@ -4333,6 +4652,40 @@ TEST_F(FPDFEditEmbedderTest, MarkGetIntParam) {
   out_value = 999;
   EXPECT_FALSE(FPDFPageObjMark_GetParamIntValue(mark, "Position", &out_value));
   EXPECT_EQ(999, out_value);
+}
+
+TEST_F(FPDFEditEmbedderTest, MarkGetFloatParam) {
+  ASSERT_TRUE(OpenDocument("text_in_page_marked.pdf"));
+  ScopedPage page = LoadScopedPage(0);
+  ASSERT_TRUE(page);
+  FPDF_PAGEOBJECT page_object = FPDFPage_GetObject(page.get(), 8);
+  FPDF_PAGEOBJECTMARK mark = FPDFPageObj_GetMark(page_object, 0);
+  ASSERT_TRUE(mark);
+
+  // Show the positive cases of FPDFPageObjMark_GetParamFloatValue.
+  float out_value = 999.0f;
+  EXPECT_TRUE(FPDFPageObjMark_GetParamFloatValue(mark, "Factor", &out_value));
+  EXPECT_FLOAT_EQ(3.0f, out_value);
+
+  // Show the negative cases of FPDFPageObjMark_GetParamFloatValue.
+  out_value = 999.0f;
+  EXPECT_FALSE(
+      FPDFPageObjMark_GetParamFloatValue(nullptr, "Factor", &out_value));
+  EXPECT_FLOAT_EQ(999.0f, out_value);
+
+  out_value = 999.0f;
+  EXPECT_FALSE(FPDFPageObjMark_GetParamFloatValue(mark, "ParamThatDoesNotExist",
+                                                  &out_value));
+  EXPECT_FLOAT_EQ(999.0f, out_value);
+
+  EXPECT_FALSE(FPDFPageObjMark_GetParamFloatValue(mark, "Factor", nullptr));
+
+  page_object = FPDFPage_GetObject(page.get(), 18);
+  mark = FPDFPageObj_GetMark(page_object, 1);
+  out_value = 999.0f;
+  EXPECT_FALSE(
+      FPDFPageObjMark_GetParamFloatValue(mark, "Position", &out_value));
+  EXPECT_FLOAT_EQ(999.0f, out_value);
 }
 
 TEST_F(FPDFEditEmbedderTest, MarkGetStringParam) {
@@ -4454,7 +4807,7 @@ TEST_F(FPDFEditEmbedderTest, GetBitmap) {
     ASSERT_EQ(FPDF_PAGEOBJ_IMAGE, FPDFPageObj_GetType(obj));
     ScopedFPDFBitmap bitmap(FPDFImageObj_GetBitmap(obj));
     EXPECT_EQ(FPDFBitmap_BGR, FPDFBitmap_GetFormat(bitmap.get()));
-    CompareBitmap(bitmap.get(), 109, 88, kEmbeddedImage33Checksum);
+    CompareBitmap(bitmap.get(), kEmbeddedImage33Png);
   }
 
   {
@@ -4462,7 +4815,7 @@ TEST_F(FPDFEditEmbedderTest, GetBitmap) {
     ASSERT_EQ(FPDF_PAGEOBJ_IMAGE, FPDFPageObj_GetType(obj));
     ScopedFPDFBitmap bitmap(FPDFImageObj_GetBitmap(obj));
     EXPECT_EQ(FPDFBitmap_BGR, FPDFBitmap_GetFormat(bitmap.get()));
-    CompareBitmap(bitmap.get(), 103, 75, "c8d51fa6821ceb2a67f08446ff236c40");
+    CompareBitmap(bitmap.get(), "embedded_images_34");
   }
 
   {
@@ -4470,7 +4823,7 @@ TEST_F(FPDFEditEmbedderTest, GetBitmap) {
     ASSERT_EQ(FPDF_PAGEOBJ_IMAGE, FPDFPageObj_GetType(obj));
     ScopedFPDFBitmap bitmap(FPDFImageObj_GetBitmap(obj));
     EXPECT_EQ(FPDFBitmap_BGR, FPDFBitmap_GetFormat(bitmap.get()));
-    CompareBitmap(bitmap.get(), 92, 68, "7e34551035943e30a9f353db17de62ab");
+    CompareBitmap(bitmap.get(), "embedded_images_35");
   }
 
   {
@@ -4478,7 +4831,7 @@ TEST_F(FPDFEditEmbedderTest, GetBitmap) {
     ASSERT_EQ(FPDF_PAGEOBJ_IMAGE, FPDFPageObj_GetType(obj));
     ScopedFPDFBitmap bitmap(FPDFImageObj_GetBitmap(obj));
     EXPECT_EQ(FPDFBitmap_BGR, FPDFBitmap_GetFormat(bitmap.get()));
-    CompareBitmap(bitmap.get(), 79, 60, "f4e72fb783a01c7b4614cdc25eaa98ac");
+    CompareBitmap(bitmap.get(), "embedded_images_36");
   }
 
   {
@@ -4486,7 +4839,7 @@ TEST_F(FPDFEditEmbedderTest, GetBitmap) {
     ASSERT_EQ(FPDF_PAGEOBJ_IMAGE, FPDFPageObj_GetType(obj));
     ScopedFPDFBitmap bitmap(FPDFImageObj_GetBitmap(obj));
     EXPECT_EQ(FPDFBitmap_BGR, FPDFBitmap_GetFormat(bitmap.get()));
-    CompareBitmap(bitmap.get(), 126, 106, "2cf9e66414c72461f4ccbf9cdebdfa1b");
+    CompareBitmap(bitmap.get(), "embedded_images_37");
   }
 
   {
@@ -4494,7 +4847,7 @@ TEST_F(FPDFEditEmbedderTest, GetBitmap) {
     ASSERT_EQ(FPDF_PAGEOBJ_IMAGE, FPDFPageObj_GetType(obj));
     ScopedFPDFBitmap bitmap(FPDFImageObj_GetBitmap(obj));
     EXPECT_EQ(FPDFBitmap_BGR, FPDFBitmap_GetFormat(bitmap.get()));
-    CompareBitmap(bitmap.get(), 194, 119, "a8f3a126cec274dab8242fd2ccdc1b8b");
+    CompareBitmap(bitmap.get(), "embedded_images_38");
   }
 }
 
@@ -4511,7 +4864,7 @@ TEST_F(FPDFEditEmbedderTest, GetBitmapIgnoresSetMatrix) {
     // Render |obj| as is.
     ScopedFPDFBitmap bitmap(FPDFImageObj_GetBitmap(obj));
     EXPECT_EQ(FPDFBitmap_BGR, FPDFBitmap_GetFormat(bitmap.get()));
-    CompareBitmap(bitmap.get(), 109, 88, kEmbeddedImage33Checksum);
+    CompareBitmap(bitmap.get(), kEmbeddedImage33Png);
   }
 
   // Check the matrix for |obj|.
@@ -4535,7 +4888,7 @@ TEST_F(FPDFEditEmbedderTest, GetBitmapIgnoresSetMatrix) {
     // effect.
     ScopedFPDFBitmap bitmap(FPDFImageObj_GetBitmap(obj));
     EXPECT_EQ(FPDFBitmap_BGR, FPDFBitmap_GetFormat(bitmap.get()));
-    CompareBitmap(bitmap.get(), 109, 88, kEmbeddedImage33Checksum);
+    CompareBitmap(bitmap.get(), kEmbeddedImage33Png);
   }
 }
 
@@ -4551,7 +4904,7 @@ TEST_F(FPDFEditEmbedderTest, GetBitmapForJBigImage) {
     ScopedFPDFBitmap bitmap(FPDFImageObj_GetBitmap(obj));
     ASSERT_TRUE(bitmap);
     EXPECT_EQ(FPDFBitmap_Gray, FPDFBitmap_GetFormat(bitmap.get()));
-    CompareBitmap(bitmap.get(), 1152, 720, "3f6a48e2b3e91b799bf34567f55cb4de");
+    CompareBitmap(bitmap.get(), "bug_631912");
   }
 }
 
@@ -4569,7 +4922,7 @@ TEST_F(FPDFEditEmbedderTest, GetBitmapIgnoresSMask) {
     ScopedFPDFBitmap bitmap(FPDFImageObj_GetBitmap(obj));
     ASSERT_TRUE(bitmap);
     EXPECT_EQ(FPDFBitmap_BGR, FPDFBitmap_GetFormat(bitmap.get()));
-    CompareBitmap(bitmap.get(), 50, 50, "46c9a1dbe0b44765ce46017ad629a2fe");
+    CompareBitmap(bitmap.get(), "matte");
   }
 }
 
@@ -4587,7 +4940,7 @@ TEST_F(FPDFEditEmbedderTest, GetBitmapWithArgbImageWithPalette) {
   ScopedFPDFBitmap bitmap(FPDFImageObj_GetBitmap(obj));
   ASSERT_TRUE(bitmap);
   EXPECT_EQ(FPDFBitmap_BGR, FPDFBitmap_GetFormat(bitmap.get()));
-  CompareBitmap(bitmap.get(), 4, 4, "49b4d39d3fd81c9853b493b615e475d1");
+  CompareBitmap(bitmap.get(), "bug_343075986");
 }
 
 TEST_F(FPDFEditEmbedderTest, GetRenderedBitmapHandlesSetMatrix) {
@@ -4604,13 +4957,8 @@ TEST_F(FPDFEditEmbedderTest, GetRenderedBitmapHandlesSetMatrix) {
     ScopedFPDFBitmap bitmap(
         FPDFImageObj_GetRenderedBitmap(document(), page.get(), obj));
     EXPECT_EQ(FPDFBitmap_BGRA, FPDFBitmap_GetFormat(bitmap.get()));
-    const char* checksum = []() {
-      if (CFX_DefaultRenderDevice::UseSkiaRenderer()) {
-        return "3b51fc066ee18efbf70bab0501763603";
-      }
-      return "582ca300e003f512d7b552c7b5b45d2e";
-    }();
-    CompareBitmap(bitmap.get(), 53, 43, checksum);
+    CompareBitmapWithExpectationSuffix(bitmap.get(),
+                                       "embedded_images_33_rendered");
   }
 
   // Check the matrix for `obj`.
@@ -4635,13 +4983,8 @@ TEST_F(FPDFEditEmbedderTest, GetRenderedBitmapHandlesSetMatrix) {
     ScopedFPDFBitmap bitmap(
         FPDFImageObj_GetRenderedBitmap(document(), page.get(), obj));
     EXPECT_EQ(FPDFBitmap_BGRA, FPDFBitmap_GetFormat(bitmap.get()));
-    const char* checksum = []() {
-      if (CFX_DefaultRenderDevice::UseSkiaRenderer()) {
-        return "1003585870ad0fe37baf1c5bb3f5fd76";
-      }
-      return "0824c16dcf2dfcef44b45d88db1fddce";
-    }();
-    CompareBitmap(bitmap.get(), 120, 43, checksum);
+    CompareBitmapWithExpectationSuffix(
+        bitmap.get(), "embedded_images_33_rendered_transformed");
   }
 }
 
@@ -4653,19 +4996,6 @@ TEST_F(FPDFEditEmbedderTest, GetRenderedBitmapHandlesSMask) {
   static constexpr int kExpectedObjects = 4;
   ASSERT_EQ(kExpectedObjects, FPDFPage_CountObjects(page.get()));
 
-  const char* smask_checksum = []() {
-    if (CFX_DefaultRenderDevice::UseSkiaRenderer()) {
-      return "a85ca0183ac6aee8851c30c5bdc2f594";
-    }
-    return "5a3ae4a660ce919e29c42ec2258142f1";
-  }();
-  const char* no_smask_checksum = []() {
-    if (CFX_DefaultRenderDevice::UseSkiaRenderer()) {
-      return "712f832dcbfb6cefc74f39bef459bea4";
-    }
-    return "67504e83f5d78214ea00efc19082c5c1";
-  }();
-
   for (int i = 0; i < kExpectedObjects; ++i) {
     FPDF_PAGEOBJECT obj = FPDFPage_GetObject(page.get(), i);
     ASSERT_EQ(FPDF_PAGEOBJ_IMAGE, FPDFPageObj_GetType(obj));
@@ -4674,11 +5004,25 @@ TEST_F(FPDFEditEmbedderTest, GetRenderedBitmapHandlesSMask) {
     ASSERT_TRUE(bitmap);
     EXPECT_EQ(FPDFBitmap_BGRA, FPDFBitmap_GetFormat(bitmap.get()));
     if (i == 0) {
-      CompareBitmap(bitmap.get(), 40, 60, smask_checksum);
+      CompareBitmapWithExpectationSuffix(bitmap.get(), "matte_object_smask");
     } else {
-      CompareBitmap(bitmap.get(), 40, 60, no_smask_checksum);
+      CompareBitmapWithExpectationSuffix(bitmap.get(), "matte_object_no_smask");
     }
   }
+}
+
+TEST_F(FPDFEditEmbedderTest, GetRenderedBitmapHandlesClipPath) {
+  ASSERT_TRUE(OpenDocument("image_clipped.pdf"));
+  ScopedPage page = LoadScopedPage(0);
+  ASSERT_TRUE(page);
+
+  ASSERT_EQ(1, FPDFPage_CountObjects(page.get()));
+  FPDF_PAGEOBJECT obj = FPDFPage_GetObject(page.get(), 0);
+  ASSERT_EQ(FPDF_PAGEOBJ_IMAGE, FPDFPageObj_GetType(obj));
+
+  ScopedFPDFBitmap bitmap(
+      FPDFImageObj_GetRenderedBitmap(document(), page.get(), obj));
+  CompareBitmap(bitmap.get(), "image_clipped");
 }
 
 TEST_F(FPDFEditEmbedderTest, GetRenderedBitmapBadParams) {
@@ -4796,11 +5140,10 @@ TEST_F(FPDFEditEmbedderTest, GetImageMatrix) {
 }
 
 TEST_F(FPDFEditEmbedderTest, DestroyPageObject) {
-  FPDF_PAGEOBJECT rect = FPDFPageObj_CreateNewRect(10, 10, 20, 20);
+  // There should be no memory leaks with a call to FPDFPageObj_Destroy() via
+  // ScopedFPDFPageObject.
+  ScopedFPDFPageObject rect(FPDFPageObj_CreateNewRect(10, 10, 20, 20));
   ASSERT_TRUE(rect);
-
-  // There should be no memory leaks with a call to FPDFPageObj_Destroy().
-  FPDFPageObj_Destroy(rect);
 }
 
 TEST_F(FPDFEditEmbedderTest, GetImageFilters) {
@@ -5010,115 +5353,53 @@ TEST_F(FPDFEditEmbedderTest, GetRenderedBitmapForHelloWorldText) {
   ASSERT_TRUE(page);
 
   {
+    static constexpr char kHelloWorldScaled1Png[] = "hello_world_scaled_1";
+    static constexpr char kHelloWorldScaled2Png[] = "hello_world_scaled_2";
+    static constexpr char kHelloWorldScaled10Png[] = "hello_world_scaled_10";
     FPDF_PAGEOBJECT text_object = FPDFPage_GetObject(page.get(), 0);
     ASSERT_EQ(FPDF_PAGEOBJ_TEXT, FPDFPageObj_GetType(text_object));
 
     ScopedFPDFBitmap bitmap(
         FPDFTextObj_GetRenderedBitmap(document(), page.get(), text_object, 1));
     ASSERT_TRUE(bitmap);
-    const char* checksum = []() {
-      if (CFX_DefaultRenderDevice::UseSkiaRenderer()) {
-#if BUILDFLAG(IS_WIN)
-        return "764e3503960ef0b176796faa3543b9c7";
-#elif BUILDFLAG(IS_APPLE)
-        return "9e7774173acee966fcaa72e599eb9a93";
-#else
-        return "b17801afe8a36d6aad6c2239b88f2a73";
-#endif
-      }
-      return "bb0abe1accca1cfeaaf78afa35762350";
-    }();
-    CompareBitmap(bitmap.get(), 64, 11, checksum);
+    CompareBitmapWithExpectationSuffix(bitmap.get(), kHelloWorldScaled1Png);
 
     ScopedFPDFBitmap x2_bitmap(FPDFTextObj_GetRenderedBitmap(
         document(), page.get(), text_object, 2.4f));
     ASSERT_TRUE(x2_bitmap);
-    const char* x2_checksum = []() {
-      if (CFX_DefaultRenderDevice::UseSkiaRenderer()) {
-#if BUILDFLAG(IS_WIN)
-        return "3cea4255285df04659e3c7477287bdb1";
-#elif BUILDFLAG(IS_APPLE)
-        return "2b34bddd2a1471e245cf72603c6799b4";
-#else
-        return "33af8b151ab26ebce5a71b39eedea6b1";
-#endif
-      }
-      return "80db528ec7146d92247f2339a8f10ba5";
-    }();
-    CompareBitmap(x2_bitmap.get(), 153, 25, x2_checksum);
+    CompareBitmapWithExpectationSuffix(x2_bitmap.get(), kHelloWorldScaled2Png);
 
     ScopedFPDFBitmap x10_bitmap(
         FPDFTextObj_GetRenderedBitmap(document(), page.get(), text_object, 10));
     ASSERT_TRUE(x10_bitmap);
-    const char* x10_checksum = []() {
-      if (CFX_DefaultRenderDevice::UseSkiaRenderer()) {
-#if BUILDFLAG(IS_WIN)
-        return "1cc617da9ed5922eeac2414108509ef5";
-#elif BUILDFLAG(IS_APPLE)
-        return "0450d576560274a7df31cb93d040e721";
-#else
-        return "93dd7ad07bdaaba9ecd268350cb91596";
-#endif
-      }
-      return "149f63de758ab01d3b75605cdfd4c176";
-    }();
-    CompareBitmap(x10_bitmap.get(), 631, 103, x10_checksum);
+    CompareBitmapWithExpectationSuffix(x10_bitmap.get(),
+                                       kHelloWorldScaled10Png);
   }
 
   {
+    static constexpr char kGoodbyeWorldScaled1Png[] = "goodbye_world_scaled_1";
+    static constexpr char kGoodbyeWorldScaled2Png[] = "goodbye_world_scaled_2";
+    static constexpr char kGoodbyeWorldScaled10Png[] =
+        "goodbye_world_scaled_10";
     FPDF_PAGEOBJECT text_object = FPDFPage_GetObject(page.get(), 1);
     ASSERT_EQ(FPDF_PAGEOBJ_TEXT, FPDFPageObj_GetType(text_object));
 
     ScopedFPDFBitmap bitmap(
         FPDFTextObj_GetRenderedBitmap(document(), page.get(), text_object, 1));
     ASSERT_TRUE(bitmap);
-    const char* checksum = []() {
-      if (CFX_DefaultRenderDevice::UseSkiaRenderer()) {
-#if BUILDFLAG(IS_WIN)
-        return "4cdba7492317bcae2643bd4090e18812";
-#elif BUILDFLAG(IS_APPLE)
-        return "0b9efedcb8f5aa9246c52e90811cb046";
-#else
-        return "63fd059d984a5bea10f27ba026420202";
-#endif
-      }
-      return "3fc1101b2408c5484adc24ba0a11ff3d";
-    }();
-    CompareBitmap(bitmap.get(), 116, 16, checksum);
+    CompareBitmapWithExpectationSuffix(bitmap.get(), kGoodbyeWorldScaled1Png);
 
     ScopedFPDFBitmap x2_bitmap(FPDFTextObj_GetRenderedBitmap(
         document(), page.get(), text_object, 2.4f));
     ASSERT_TRUE(x2_bitmap);
-    const char* x2_checksum = []() {
-      if (CFX_DefaultRenderDevice::UseSkiaRenderer()) {
-#if BUILDFLAG(IS_WIN)
-        return "c5cecc5553843a4dd4fff3ceb4855a82";
-#elif BUILDFLAG(IS_APPLE)
-        return "10f4d9528a5471ab0b235984f0354dd4";
-#else
-        return "fc45021e3ea3ebd406fe6ffaa8c5c5b7";
-#endif
-      }
-      return "429960ae7b822f0c630432535e637465";
-    }();
-    CompareBitmap(x2_bitmap.get(), 276, 36, x2_checksum);
+    CompareBitmapWithExpectationSuffix(x2_bitmap.get(),
+                                       kGoodbyeWorldScaled2Png);
 
     ScopedFPDFBitmap x10_bitmap(
         FPDFTextObj_GetRenderedBitmap(document(), page.get(), text_object, 10));
     ASSERT_TRUE(x10_bitmap);
-    const char* x10_checksum = []() {
-      if (CFX_DefaultRenderDevice::UseSkiaRenderer()) {
-#if BUILDFLAG(IS_WIN)
-        return "cff29dcbe77092ec7f73e46766a289c7";
-#elif BUILDFLAG(IS_APPLE)
-        return "9e87791ffdf4cca0a0f118be245970c8";
-#else
-        return "61476636eaa0da0b93d8b1937cf22b75";
-#endif
-      }
-      return "f5f93bf64de579b59e775d7076ca0a5a";
-    }();
-    CompareBitmap(x10_bitmap.get(), 1143, 150, x10_checksum);
+    CompareBitmapWithExpectationSuffix(x10_bitmap.get(),
+                                       kGoodbyeWorldScaled10Png);
   }
 }
 
@@ -5130,56 +5411,23 @@ TEST_F(FPDFEditEmbedderTest, GetRenderedBitmapForRotatedText) {
   FPDF_PAGEOBJECT text_object = FPDFPage_GetObject(page.get(), 0);
   ASSERT_EQ(FPDF_PAGEOBJ_TEXT, FPDFPageObj_GetType(text_object));
 
+  static constexpr char kRotatedText1Png[] = "rotated_text_1";
+  static constexpr char kRotatedText2Png[] = "rotated_text_2";
+  static constexpr char kRotatedText10Png[] = "rotated_text_10";
   ScopedFPDFBitmap bitmap(
       FPDFTextObj_GetRenderedBitmap(document(), page.get(), text_object, 1));
   ASSERT_TRUE(bitmap);
-  const char* checksum = []() {
-    if (CFX_DefaultRenderDevice::UseSkiaRenderer()) {
-#if BUILDFLAG(IS_WIN)
-      return "ba5322a4e6b0f79dca42be88f3007708";
-#elif BUILDFLAG(IS_APPLE)
-      return "22cf71716a7059f481a63e32b6088c8c";
-#else
-      return "f515a7209d7892065d3716ec462f5c10";
-#endif
-    }
-    return "08ada0802f780d3fefb161dc6fb45977";
-  }();
-  CompareBitmap(bitmap.get(), 29, 28, checksum);
+  CompareBitmapWithExpectationSuffix(bitmap.get(), kRotatedText1Png);
 
   ScopedFPDFBitmap x2_bitmap(
       FPDFTextObj_GetRenderedBitmap(document(), page.get(), text_object, 2.4f));
   ASSERT_TRUE(x2_bitmap);
-  const char* x2_checksum = []() {
-    if (CFX_DefaultRenderDevice::UseSkiaRenderer()) {
-#if BUILDFLAG(IS_WIN)
-      return "e8fb0a707b2924726757a2ed32d6f28d";
-#elif BUILDFLAG(IS_APPLE)
-      return "5d4be6808bdcec3f6ee7352122dd986d";
-#else
-      return "c69bbe5318ec149f63228e276e708612";
-#endif
-    }
-    return "09d7ddb647b8653cb59aede349a0c3e1";
-  }();
-  CompareBitmap(x2_bitmap.get(), 67, 67, x2_checksum);
+  CompareBitmapWithExpectationSuffix(x2_bitmap.get(), kRotatedText2Png);
 
   ScopedFPDFBitmap x10_bitmap(
       FPDFTextObj_GetRenderedBitmap(document(), page.get(), text_object, 10));
   ASSERT_TRUE(x10_bitmap);
-  const char* x10_checksum = []() {
-    if (CFX_DefaultRenderDevice::UseSkiaRenderer()) {
-#if BUILDFLAG(IS_WIN)
-      return "eb0cbf56707d1c39ce0ab89a9b43d6a8";
-#elif BUILDFLAG(IS_APPLE)
-      return "98757f865abde60c7f7f60c74435cb85";
-#else
-      return "bb7c2ec575f27cf882dcd38f2563c00f";
-#endif
-    }
-    return "bbd3842a4b50dbfcbce4eee2b067a297";
-  }();
-  CompareBitmap(x10_bitmap.get(), 275, 275, x10_checksum);
+  CompareBitmapWithExpectationSuffix(x10_bitmap.get(), kRotatedText10Png);
 }
 
 TEST_F(FPDFEditEmbedderTest, GetRenderedBitmapForColorText) {
@@ -5193,13 +5441,7 @@ TEST_F(FPDFEditEmbedderTest, GetRenderedBitmapForColorText) {
   ScopedFPDFBitmap bitmap(
       FPDFTextObj_GetRenderedBitmap(document(), page.get(), text_object, 7.3f));
   ASSERT_TRUE(bitmap);
-  const char* checksum = []() {
-    if (CFX_DefaultRenderDevice::UseSkiaRenderer()) {
-      return "9199f0c27c8a61a57189b1b044941e5e";
-    }
-    return "e8154fa8ededf4d9b8b35b5260897b6c";
-  }();
-  CompareBitmap(bitmap.get(), 120, 186, checksum);
+  CompareBitmapWithExpectationSuffix(bitmap.get(), "text_color_text_object");
 }
 
 TEST_F(FPDFEditEmbedderTest, GetRenderedBitmapForNewlyCreatedText) {
@@ -5216,19 +5458,7 @@ TEST_F(FPDFEditEmbedderTest, GetRenderedBitmapForNewlyCreatedText) {
   ScopedFPDFBitmap bitmap(
       FPDFTextObj_GetRenderedBitmap(document(), nullptr, text_object.get(), 1));
   ASSERT_TRUE(bitmap);
-  const char* checksum = []() {
-    if (CFX_DefaultRenderDevice::UseSkiaRenderer()) {
-#if BUILDFLAG(IS_WIN)
-      return "6d88537a49fa2dccfa0f58ac325c5b75";
-#elif BUILDFLAG(IS_APPLE)
-      return "a637d62f2e8ae10c3267b2ff5fcc2246";
-#else
-      return "574ae982d02e653ab6a8f23a6cdf4085";
-#endif
-    }
-    return "fa947759dab76d68a07ccf6f97b2d9c2";
-  }();
-  CompareBitmap(bitmap.get(), 151, 12, checksum);
+  CompareBitmapWithExpectationSuffix(bitmap.get(), "bottom_text_text_object");
 }
 
 TEST_F(FPDFEditEmbedderTest, GetRenderedBitmapForTextWithBadParameters) {
@@ -5304,7 +5534,7 @@ TEST_F(FPDFEditEmbedderTest, GetRenderedBitmapForRotatedImage) {
   static constexpr FS_MATRIX kBitmapMatrix{
       0, -kScaleX * kBitmapWidth, kScaleY * kBitmapHeight, 0, 0, 0};
   ASSERT_TRUE(FPDFPageObj_SetMatrix(page_image.get(), &kBitmapMatrix));
-  FPDFPage_InsertObject(page.get(), page_image.release());
+  EXPECT_TRUE(FPDFPage_InsertObject(page.get(), page_image.release()));
   EXPECT_EQ(1, FPDFPage_CountObjects(page.get()));
   EXPECT_TRUE(FPDFPage_GenerateContent(page.get()));
 
@@ -5332,33 +5562,28 @@ TEST_F(FPDFEditEmbedderTest, MultipleGraphicsStates) {
     EXPECT_TRUE(FPDFPath_LineTo(path.get(), 100, 125));
     EXPECT_TRUE(FPDFPath_Close(path.get()));
 
-    FPDFPage_InsertObject(page.get(), path.release());
+    EXPECT_TRUE(FPDFPage_InsertObject(page.get(), path.release()));
     EXPECT_TRUE(FPDFPage_GenerateContent(page.get()));
   }
 
-  const char* checksum = CFX_DefaultRenderDevice::UseSkiaRenderer()
-                             ? "7ebec75d95c64b522999a710de76c52c"
-                             : "f4b36616a7fea81a4f06cc7b01a55ac1";
-
+  static constexpr char kMultipleGraphicsStatesAddedLinePng[] =
+      "multiple_graphics_states_added_line";
   ScopedFPDFBitmap bitmap = RenderPage(page.get());
-  CompareBitmap(bitmap.get(), 200, 300, checksum);
+  CompareBitmapWithExpectationSuffix(bitmap.get(),
+                                     kMultipleGraphicsStatesAddedLinePng);
 
   ASSERT_TRUE(FPDF_SaveAsCopy(document(), this, 0));
-  VerifySavedDocument(200, 300, checksum);
+  VerifySavedDocumentWithExpectationSuffix(kMultipleGraphicsStatesAddedLinePng);
 }
 
 TEST_F(FPDFEditEmbedderTest, GetAndSetMatrixForFormWithText) {
-  static constexpr int kExpectedWidth = 200;
-  static constexpr int kExpectedHeight = 200;
-
   ASSERT_TRUE(OpenDocument("form_object_with_text.pdf"));
   ScopedPage page = LoadScopedPage(0);
   ASSERT_TRUE(page);
 
   {
     ScopedFPDFBitmap bitmap = RenderLoadedPage(page.get());
-    CompareBitmap(bitmap.get(), kExpectedWidth, kExpectedHeight,
-                  HelloWorldChecksum());
+    CompareBitmapWithExpectationSuffix(bitmap.get(), kHelloWorldPng);
   }
 
   FPDF_PAGEOBJECT form = FPDFPage_GetObject(page.get(), 0);
@@ -5373,8 +5598,7 @@ TEST_F(FPDFEditEmbedderTest, GetAndSetMatrixForFormWithText) {
   ASSERT_TRUE(FPDFPageObj_SetMatrix(form, &matrix));
   {
     ScopedFPDFBitmap bitmap = RenderLoadedPage(page.get());
-    CompareBitmap(bitmap.get(), kExpectedWidth, kExpectedHeight,
-                  HelloWorldChecksum());
+    CompareBitmapWithExpectationSuffix(bitmap.get(), kHelloWorldPng);
   }
 
   FPDF_PAGEOBJECT text = FPDFFormObj_GetObject(form, 0);
@@ -5387,8 +5611,7 @@ TEST_F(FPDFEditEmbedderTest, GetAndSetMatrixForFormWithText) {
   ASSERT_TRUE(FPDFPageObj_SetMatrix(text, &matrix));
   {
     ScopedFPDFBitmap bitmap = RenderLoadedPage(page.get());
-    CompareBitmap(bitmap.get(), kExpectedWidth, kExpectedHeight,
-                  HelloWorldChecksum());
+    CompareBitmapWithExpectationSuffix(bitmap.get(), kHelloWorldPng);
   }
 
   ASSERT_TRUE(FPDFPage_GenerateContent(page.get()));
@@ -5396,11 +5619,10 @@ TEST_F(FPDFEditEmbedderTest, GetAndSetMatrixForFormWithText) {
 
   {
     ScopedFPDFBitmap bitmap = RenderLoadedPage(page.get());
-    CompareBitmap(bitmap.get(), kExpectedWidth, kExpectedHeight,
-                  HelloWorldChecksum());
+    CompareBitmapWithExpectationSuffix(bitmap.get(), kHelloWorldPng);
   }
 
-  VerifySavedDocument(kExpectedWidth, kExpectedHeight, HelloWorldChecksum());
+  VerifySavedDocumentWithExpectationSuffix(kHelloWorldPng);
 }
 
 TEST_F(FPDFEditEmbedderTest, PageObjTransformFWithBadParameters) {
@@ -5521,14 +5743,14 @@ TEST_F(FPDFEditEmbedderTest, Bug377948405) {
 
 TEST_F(FPDFEditEmbedderTest, FormModifyObject) {
   ASSERT_TRUE(OpenDocument("form_object_with_image.pdf"));
-  FPDF_PAGE page = LoadPage(0);
+  ScopedPage page = LoadScopedPage(0);
   ASSERT_TRUE(page);
 
   // Since we know the document structure, assert the exact object count
   constexpr int kExpectedPageObjectCount = 1;
-  ASSERT_EQ(kExpectedPageObjectCount, FPDFPage_CountObjects(page));
+  ASSERT_EQ(kExpectedPageObjectCount, FPDFPage_CountObjects(page.get()));
 
-  FPDF_PAGEOBJECT form_obj = FPDFPage_GetObject(page, 0);
+  FPDF_PAGEOBJECT form_obj = FPDFPage_GetObject(page.get(), 0);
   ASSERT_TRUE(form_obj);
   ASSERT_EQ(FPDF_PAGEOBJ_FORM, FPDFPageObj_GetType(form_obj));
 
@@ -5536,35 +5758,79 @@ TEST_F(FPDFEditEmbedderTest, FormModifyObject) {
   constexpr int kExpectedFormObjectCount = 1;
   ASSERT_EQ(kExpectedFormObjectCount, FPDFFormObj_CountObjects(form_obj));
 
-  constexpr int kImageObjectIndex = 0;
-  FPDF_PAGEOBJECT image_obj =
-      FPDFFormObj_GetObject(form_obj, kImageObjectIndex);
-  ASSERT_TRUE(image_obj);
-  ASSERT_EQ(FPDF_PAGEOBJ_IMAGE, FPDFPageObj_GetType(image_obj));
+  {
+    constexpr int kImageObjectIndex = 0;
+    ScopedFPDFPageObject image_obj(
+        FPDFFormObj_GetObject(form_obj, kImageObjectIndex));
+    ASSERT_TRUE(image_obj);
+    ASSERT_EQ(FPDF_PAGEOBJ_IMAGE, FPDFPageObj_GetType(image_obj.get()));
 
-  ASSERT_FALSE(FPDFFormObj_RemoveObject(nullptr, image_obj));
-  ASSERT_FALSE(FPDFFormObj_RemoveObject(form_obj, nullptr));
-  ASSERT_FALSE(FPDFFormObj_RemoveObject(nullptr, nullptr));
-  ASSERT_TRUE(FPDFFormObj_RemoveObject(form_obj, image_obj));
+    ASSERT_FALSE(FPDFFormObj_RemoveObject(nullptr, image_obj.get()));
+    ASSERT_FALSE(FPDFFormObj_RemoveObject(form_obj, nullptr));
+    ASSERT_FALSE(FPDFFormObj_RemoveObject(nullptr, nullptr));
+    ASSERT_TRUE(FPDFFormObj_RemoveObject(form_obj, image_obj.get()));
+  }
 
   // After removing the image, the form should have no objects left
   ASSERT_EQ(0, FPDFFormObj_CountObjects(form_obj));
 
-  FPDFPageObj_Destroy(image_obj);
-
-  ASSERT_TRUE(FPDFPage_GenerateContent(page));
+  ASSERT_TRUE(FPDFPage_GenerateContent(page.get()));
 
   // Save the document to the internal buffer
   EXPECT_TRUE(FPDF_SaveAsCopy(document(), this, 0));
 
-  // Unload the original page and close the document
-  UnloadPage(page);
-  CloseDocument();
+  VerifySavedDocument("form_object_with_image_removed_image");
+}
 
-  const char kExpectedChecksumAfterRemoval[] =
-      "847febf1c7c38c1d2a1673cbea0bbe6b";
-  constexpr int kPageWidth = 200;
-  constexpr int kPageHeight = 300;
+TEST_F(FPDFEditEmbedderTest, Bug410996566) {
+  ASSERT_TRUE(OpenDocument("bug_410996566.pdf"));
+  ScopedPage page = LoadScopedPage(0);
+  ASSERT_TRUE(page);
 
-  VerifySavedDocument(kPageWidth, kPageHeight, kExpectedChecksumAfterRemoval);
+  {
+    ScopedFPDFPageObject obj(FPDFPage_GetObject(page.get(), 1));
+    ASSERT_TRUE(FPDFPage_RemoveObject(page.get(), obj.get()));
+  }
+  ASSERT_TRUE(FPDFPage_GenerateContent(page.get()));
+
+  static constexpr char kExpected[] = "bug_410996566";
+  {
+    ScopedFPDFBitmap bitmap = RenderPage(page.get());
+    CompareBitmapWithExpectationSuffix(bitmap.get(), kExpected);
+  }
+
+  ASSERT_TRUE(FPDF_SaveAsCopy(document(), this, 0));
+  VerifySavedDocumentWithExpectationSuffix(kExpected);
+}
+
+TEST_F(FPDFEditEmbedderTest, Bug461845674) {
+  ASSERT_TRUE(OpenDocument("bug_461845674.pdf"));
+  ScopedPage page = LoadScopedPage(0);
+  ASSERT_TRUE(page);
+
+  {
+    ScopedFPDFBitmap bitmap = RenderPage(page.get());
+    CompareBitmap(bitmap.get(), kBlankPage200x200Png);
+  }
+
+  ScopedFPDFPageObject text_object(
+      FPDFPageObj_NewTextObj(document(), "Arial", 50.0f));
+  ASSERT_TRUE(text_object);
+  ScopedFPDFWideString text = GetFPDFWideString(L"test");
+  ASSERT_TRUE(FPDFText_SetText(text_object.get(), text.get()));
+  static constexpr FS_MATRIX kMatrix{1, 0, 0, 1, 10, 10};
+  ASSERT_TRUE(FPDFPageObj_SetMatrix(text_object.get(), &kMatrix));
+  EXPECT_TRUE(FPDFPage_InsertObject(page.get(), text_object.release()));
+  EXPECT_TRUE(FPDFPage_GenerateContent(page.get()));
+
+  static constexpr char kExpected[] = "bug_461845674";
+  {
+    ScopedFPDFBitmap bitmap = RenderPage(page.get());
+    CompareBitmapWithExpectationSuffix(bitmap.get(), kExpected);
+  }
+
+  EXPECT_TRUE(FPDF_SaveAsCopy(document(), this, 0));
+  // TODO(crbug.com/461845674): The saved doc should not render blank. The
+  // rendering should match `kExpected`.
+  VerifySavedDocument(kBlankPage200x200Png);
 }

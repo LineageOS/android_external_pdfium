@@ -21,13 +21,17 @@
 #include "core/fpdfdoc/cpdf_formcontrol.h"
 #include "core/fpdfdoc/cpdf_formfield.h"
 #include "core/fpdfdoc/cpdf_interactiveform.h"
-#include "core/fxge/cfx_defaultrenderdevice.h"
+#include "core/fxcrt/cfx_bidi_resolver.h"
+#include "core/fxcrt/notreached.h"
+#include "core/fxge/cfx_gemodule.h"
+#include "core/fxge/cfx_renderdevice.h"
 #include "core/fxge/dib/cfx_dibitmap.h"
 #include "fpdfsdk/cpdfsdk_annot.h"
 #include "fpdfsdk/cpdfsdk_formfillenvironment.h"
 #include "fpdfsdk/cpdfsdk_helpers.h"
 #include "fpdfsdk/cpdfsdk_interactiveform.h"
 #include "fpdfsdk/cpdfsdk_pageview.h"
+#include "fpdfsdk/cpdfsdk_widget.h"
 #include "public/fpdfview.h"
 
 #ifdef PDF_ENABLE_XFA
@@ -166,6 +170,24 @@ static_assert(static_cast<int>(CPDF_AAction::kDocumentPrinted) ==
 
 namespace {
 
+CPDFSDK_Widget* GetWidget(FPDF_FORMHANDLE handle, FPDF_ANNOTATION annot) {
+  auto* form_fill_env = CPDFSDKFormFillEnvironmentFromFPDFFormHandle(handle);
+  if (!form_fill_env) {
+    return nullptr;
+  }
+  auto* annot_context = CPDFAnnotContextFromFPDFAnnotation(annot);
+  if (!annot_context) {
+    return nullptr;
+  }
+  auto* page_view =
+      form_fill_env->GetOrCreatePageView(annot_context->GetPage());
+  if (!page_view->IsValid()) {
+    return nullptr;
+  }
+  return ToCPDFSDKWidget(
+      page_view->GetAnnotByDict(annot_context->GetAnnotDict()));
+}
+
 CPDFSDK_PageView* FormHandleToPageView(FPDF_FORMHANDLE hHandle,
                                        FPDF_PAGE fpdf_page) {
   IPDF_Page* pPage = IPDFPageFromFPDFPage(fpdf_page);
@@ -214,7 +236,7 @@ void FFLCommon(FPDF_FORMHANDLE hHandle,
     CHECK(holder);
   } else {
 #if defined(PDF_USE_SKIA)
-    if (!CFX_DefaultRenderDevice::UseSkiaRenderer()) {
+    if (!CFX_GEModule::Get()->UseSkiaRenderer()) {
       return;
     }
 
@@ -229,18 +251,17 @@ void FFLCommon(FPDF_FORMHANDLE hHandle,
   const FX_RECT rect(start_x, start_y, start_x + size_x, start_y + size_y);
   CFX_Matrix matrix = pPage->GetDisplayMatrixForRect(rect, rotate);
 
-  auto pDevice = std::make_unique<CFX_DefaultRenderDevice>();
+  std::unique_ptr<CFX_RenderDevice> pDevice;
   if (dest_is_bitmap) {
-    if (!pDevice->AttachWithRgbByteOrder(holder,
-                                         !!(flags & FPDF_REVERSE_BYTE_ORDER))) {
-      return;
-    }
+    pDevice = CFX_RenderDevice::CreateForBitmap(
+        holder, !!(flags & FPDF_REVERSE_BYTE_ORDER));
   } else {
 #if defined(PDF_USE_SKIA)
-    if (!pDevice->AttachCanvas(*canvas)) {
-      return;
-    }
+    pDevice = CFX_RenderDevice::CreateForSkiaCanvas(*canvas);
 #endif
+  }
+  if (!pDevice) {
+    return;
   }
 
   {
@@ -354,7 +375,7 @@ FPDFDOC_InitFormFillEnvironment(FPDF_DOCUMENT document,
   }
 
 #ifdef PDF_ENABLE_XFA
-  CPDFXFA_Context* pContext = nullptr;
+  CPDFXFA_Context* context = nullptr;
   if (!formInfo->xfa_disabled) {
     if (!pDocument->GetExtension()) {
       pDocument->SetExtension(std::make_unique<CPDFXFA_Context>(pDocument));
@@ -363,10 +384,10 @@ FPDFDOC_InitFormFillEnvironment(FPDF_DOCUMENT document,
     // If the CPDFXFA_Context has a FormFillEnvironment already then we've done
     // this and can just return the old Env. Otherwise, we'll end up setting a
     // new environment into the XFADocument and, that could get weird.
-    pContext = static_cast<CPDFXFA_Context*>(pDocument->GetExtension());
-    if (pContext->GetFormFillEnv()) {
+    context = static_cast<CPDFXFA_Context*>(pDocument->GetExtension());
+    if (context->GetFormFillEnv()) {
       return FPDFFormHandleFromCPDFSDKFormFillEnvironment(
-          pContext->GetFormFillEnv());
+          context->GetFormFillEnv());
     }
   }
 #endif  // PDF_ENABLE_XFA
@@ -375,8 +396,8 @@ FPDFDOC_InitFormFillEnvironment(FPDF_DOCUMENT document,
       std::make_unique<CPDFSDK_FormFillEnvironment>(pDocument, formInfo);
 
 #ifdef PDF_ENABLE_XFA
-  if (pContext) {
-    pContext->SetFormFillEnv(pFormFillEnv.get());
+  if (context) {
+    context->SetFormFillEnv(pFormFillEnv.get());
   }
 #endif  // PDF_ENABLE_XFA
 
@@ -403,10 +424,10 @@ FPDFDOC_ExitFormFillEnvironment(FPDF_FORMHANDLE hHandle) {
   pFormFillEnv->ClearAllFocusedAnnots();
   // If the document was closed first, it's possible the XFA document
   // is now a nullptr.
-  auto* pContext =
+  auto* context =
       static_cast<CPDFXFA_Context*>(pFormFillEnv->GetDocExtension());
-  if (pContext) {
-    pContext->SetFormFillEnv(nullptr);
+  if (context) {
+    context->SetFormFillEnv(nullptr);
   }
 #endif  // PDF_ENABLE_XFA
 }
@@ -693,7 +714,7 @@ FORM_GetFocusedAnnot(FPDF_FORMHANDLE handle,
     return true;
   }
 
-  // TODO(crbug.com/pdfium/1482): Handle XFA case.
+  // TODO(crbug.com/42270486): Handle XFA case.
   if (cpdfsdk_annot->AsXFAWidget()) {
     return true;
   }
@@ -768,61 +789,6 @@ FPDF_EXPORT void FPDF_CALLCONV FPDF_FFLDraw(FPDF_FORMHANDLE hHandle,
 #endif
   FFLCommon(hHandle, page, cbitmap, start_x, start_y, size_x, size_y, rotate,
             flags);
-}
-
-FPDF_EXPORT void FPDF_CALLCONV FPDF_FFLDrawWithMatrix(FPDF_FORMHANDLE hHandle,
-                                                      FPDF_BITMAP bitmap,
-                                                      FPDF_PAGE page,
-                                                      const FS_MATRIX* matrix,
-                                                      const FS_RECTF* clipping,
-                                                      int flags) {
-    if (!hHandle)
-        return;
-
-    IPDF_Page* pPage = IPDFPageFromFPDFPage(page);
-    if (!pPage)
-        return;
-
-    CPDF_Document* pPDFDoc = pPage->GetDocument();
-    CPDFSDK_PageView* pPageView = FormHandleToPageView(hHandle, page);
-
-    CFX_FloatRect clipping_rect;
-    if (clipping)
-        clipping_rect = CFXFloatRectFromFSRectF(*clipping);
-    FX_RECT clip_rect = clipping_rect.ToFxRect();
-
-    const FX_RECT rect(0, 0, pPage->GetPageWidth(), pPage->GetPageHeight());
-    CFX_Matrix transform_matrix = pPage->GetDisplayMatrixForRect(rect, 0);
-    if (matrix)
-        transform_matrix *= CFXMatrixFromFSMatrix(*matrix);
-
-    auto pDevice = std::make_unique<CFX_DefaultRenderDevice>();
-#if defined(_SKIA_SUPPORT_)
-    if (CFX_DefaultRenderDevice::SkiaIsDefaultRenderer() && canvas) {
-      pDevice->AttachCanvas(reinterpret_cast<SkCanvas*>(canvas));
-  }
-#endif
-
-    RetainPtr<CFX_DIBitmap> holder(CFXDIBitmapFromFPDFBitmap(bitmap));
-    pDevice->AttachWithRgbByteOrder(holder, !!(flags & FPDF_REVERSE_BYTE_ORDER));
-    {
-        CFX_RenderDevice::StateRestorer restorer(pDevice.get());
-        pDevice->SetClip_Rect(clip_rect);
-
-        CPDF_RenderOptions options;
-        options.GetOptions().bClearType = !!(flags & FPDF_LCD_TEXT);
-
-// Grayscale output
-        if (flags & FPDF_GRAYSCALE)
-            options.SetColorMode(CPDF_RenderOptions::kGray);
-
-        options.SetDrawAnnots(flags & FPDF_ANNOT);
-        options.SetOCContext(
-                pdfium::MakeRetain<CPDF_OCContext>(pPDFDoc, CPDF_OCContext::kView));
-
-        if (pPageView)
-            pPageView->PageView_OnDraw(pDevice.get(), transform_matrix, &options, clip_rect);
-    }
 }
 
 #if defined(PDF_USE_SKIA)
@@ -990,4 +956,54 @@ FPDF_EXPORT FPDF_BOOL FPDF_CALLCONV
 FORM_IsIndexSelected(FPDF_FORMHANDLE hHandle, FPDF_PAGE page, int index) {
   CPDFSDK_PageView* pPageView = FormHandleToPageView(hHandle, page);
   return pPageView && pPageView->IsIndexSelected(index);
+}
+
+FPDF_EXPORT FPDF_TEXT_DIRECTION FPDF_CALLCONV
+FORM_GetTextDirection(FPDF_FORMHANDLE handle, FPDF_ANNOTATION annot) {
+  CPDFSDK_Widget* widget = GetWidget(handle, annot);
+  if (!widget) {
+    return FPDF_TEXTDIR_UNKNOWN;
+  }
+
+  switch (widget->GetTextDirection()) {
+    case CFX_BidiResolver::ParagraphDirection::kAuto:
+      return FPDF_TEXTDIR_AUTO;
+    case CFX_BidiResolver::ParagraphDirection::kLeftToRight:
+      return FPDF_TEXTDIR_LTR;
+    case CFX_BidiResolver::ParagraphDirection::kRightToLeft:
+      return FPDF_TEXTDIR_RTL;
+  }
+  NOTREACHED();
+}
+
+FPDF_EXPORT FPDF_BOOL FPDF_CALLCONV
+FORM_SetTextDirection(FPDF_FORMHANDLE handle,
+                      FPDF_ANNOTATION annot,
+                      FPDF_TEXT_DIRECTION direction) {
+  CPDFSDK_Widget* widget = GetWidget(handle, annot);
+  if (!widget) {
+    return false;
+  }
+
+  CFX_BidiResolver::ParagraphDirection paragraph_direction;
+  switch (direction) {
+    case FPDF_TEXTDIR_AUTO:
+      paragraph_direction = CFX_BidiResolver::ParagraphDirection::kAuto;
+      break;
+    case FPDF_TEXTDIR_LTR:
+      paragraph_direction = CFX_BidiResolver::ParagraphDirection::kLeftToRight;
+      break;
+    case FPDF_TEXTDIR_RTL:
+      paragraph_direction = CFX_BidiResolver::ParagraphDirection::kRightToLeft;
+      break;
+    default:
+      return false;
+  }
+
+  auto* form_fill_env = CPDFSDKFormFillEnvironmentFromFPDFFormHandle(handle);
+  CFFL_InteractiveFormFiller* form_filler =
+      form_fill_env->GetInteractiveFormFiller();
+  form_filler->UpdateFormFieldTextDirection(widget, paragraph_direction);
+
+  return true;
 }

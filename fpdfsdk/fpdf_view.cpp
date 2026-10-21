@@ -12,6 +12,7 @@
 #include <vector>
 
 #include "build/build_config.h"
+#include "constants/catalog.h"
 #include "core/fpdfapi/page/cpdf_docpagedata.h"
 #include "core/fpdfapi/page/cpdf_occontext.h"
 #include "core/fpdfapi/page/cpdf_page.h"
@@ -31,6 +32,8 @@
 #include "core/fpdfapi/render/cpdf_renderoptions.h"
 #include "core/fpdfdoc/cpdf_nametree.h"
 #include "core/fpdfdoc/cpdf_viewerpreferences.h"
+#include "core/fxcodec/fx_codec.h"
+#include "core/fxcrt/cfx_fileaccess_stream.h"
 #include "core/fxcrt/cfx_read_only_span_stream.h"
 #include "core/fxcrt/cfx_timer.h"
 #include "core/fxcrt/check_op.h"
@@ -38,7 +41,6 @@
 #include "core/fxcrt/fx_extension.h"
 #include "core/fxcrt/fx_memcpy_wrappers.h"
 #include "core/fxcrt/fx_safe_types.h"
-#include "core/fxcrt/fx_stream.h"
 #include "core/fxcrt/fx_string.h"
 #include "core/fxcrt/fx_system.h"
 #include "core/fxcrt/numerics/safe_conversions.h"
@@ -46,7 +48,6 @@
 #include "core/fxcrt/span.h"
 #include "core/fxcrt/stl_util.h"
 #include "core/fxcrt/unowned_ptr.h"
-#include "core/fxge/cfx_defaultrenderdevice.h"
 #include "core/fxge/cfx_gemodule.h"
 #include "core/fxge/cfx_glyphcache.h"
 #include "core/fxge/cfx_renderdevice.h"
@@ -59,6 +60,10 @@
 #include "fxjs/ijs_runtime.h"
 #include "public/fpdf_formfill.h"
 
+#if defined(PDF_ENABLE_BROTLI)
+#include "core/fxcodec/brotli/brotli_decoder.h"
+#endif
+
 #ifdef PDF_ENABLE_V8
 #include "fxjs/cfx_v8_array_buffer_allocator.h"
 #endif
@@ -70,7 +75,6 @@
 
 #if BUILDFLAG(IS_WIN)
 #include "core/fpdfapi/render/cpdf_progressiverenderer.h"
-#include "core/fpdfapi/render/cpdf_windowsrenderdevice.h"
 #include "public/fpdf_edit.h"
 
 #if defined(PDF_USE_SKIA)
@@ -78,79 +82,37 @@ class SkCanvas;
 #endif  // defined(PDF_USE_SKIA)
 
 // These checks are here because core/ and public/ cannot depend on each other.
-static_assert(static_cast<int>(WindowsPrintMode::kEmf) == FPDF_PRINTMODE_EMF,
-              "WindowsPrintMode::kEmf value mismatch");
+static_assert(static_cast<int>(WindowsPrintMode::kEmf) == FPDF_PRINTMODE_EMF);
 static_assert(static_cast<int>(WindowsPrintMode::kTextOnly) ==
-                  FPDF_PRINTMODE_TEXTONLY,
-              "WindowsPrintMode::kTextOnly value mismatch");
+              FPDF_PRINTMODE_TEXTONLY);
 static_assert(static_cast<int>(WindowsPrintMode::kPostScript2) ==
-                  FPDF_PRINTMODE_POSTSCRIPT2,
-              "WindowsPrintMode::kPostScript2 value mismatch");
+              FPDF_PRINTMODE_POSTSCRIPT2);
 static_assert(static_cast<int>(WindowsPrintMode::kPostScript3) ==
-                  FPDF_PRINTMODE_POSTSCRIPT3,
-              "WindowsPrintMode::kPostScript3 value mismatch");
+              FPDF_PRINTMODE_POSTSCRIPT3);
 static_assert(static_cast<int>(WindowsPrintMode::kPostScript2PassThrough) ==
-                  FPDF_PRINTMODE_POSTSCRIPT2_PASSTHROUGH,
-              "WindowsPrintMode::kPostScript2PassThrough value mismatch");
+              FPDF_PRINTMODE_POSTSCRIPT2_PASSTHROUGH);
 static_assert(static_cast<int>(WindowsPrintMode::kPostScript3PassThrough) ==
-                  FPDF_PRINTMODE_POSTSCRIPT3_PASSTHROUGH,
-              "WindowsPrintMode::kPostScript3PassThrough value mismatch");
+              FPDF_PRINTMODE_POSTSCRIPT3_PASSTHROUGH);
 static_assert(static_cast<int>(WindowsPrintMode::kEmfImageMasks) ==
-                  FPDF_PRINTMODE_EMF_IMAGE_MASKS,
-              "WindowsPrintMode::kEmfImageMasks value mismatch");
+              FPDF_PRINTMODE_EMF_IMAGE_MASKS);
 static_assert(static_cast<int>(WindowsPrintMode::kPostScript3Type42) ==
-                  FPDF_PRINTMODE_POSTSCRIPT3_TYPE42,
-              "WindowsPrintMode::kPostScript3Type42 value mismatch");
+              FPDF_PRINTMODE_POSTSCRIPT3_TYPE42);
 static_assert(
     static_cast<int>(WindowsPrintMode::kPostScript3Type42PassThrough) ==
-        FPDF_PRINTMODE_POSTSCRIPT3_TYPE42_PASSTHROUGH,
-    "WindowsPrintMode::kPostScript3Type42PassThrough value mismatch");
+    FPDF_PRINTMODE_POSTSCRIPT3_TYPE42_PASSTHROUGH);
 #endif  // BUILDFLAG(IS_WIN)
 
 #if defined(PDF_USE_SKIA)
 // These checks are here because core/ and public/ cannot depend on each other.
-static_assert(static_cast<int>(CFX_DefaultRenderDevice::RendererType::kAgg) ==
-                  FPDF_RENDERERTYPE_AGG,
-              "CFX_DefaultRenderDevice::RendererType::kAGG value mismatch");
-static_assert(static_cast<int>(CFX_DefaultRenderDevice::RendererType::kSkia) ==
-                  FPDF_RENDERERTYPE_SKIA,
-              "CFX_DefaultRenderDevice::RendererType::kSkia value mismatch");
+static_assert(static_cast<int>(CFX_GEModule::RendererType::kAgg) ==
+              FPDF_RENDERERTYPE_AGG);
+static_assert(static_cast<int>(CFX_GEModule::RendererType::kSkia) ==
+              FPDF_RENDERERTYPE_SKIA);
 #endif  // defined(PDF_USE_SKIA)
 
 namespace {
 
 bool g_bLibraryInitialized = false;
-
-void SetRendererType(FPDF_RENDERER_TYPE public_type) {
-  // Internal definition of renderer types must stay updated with respect to
-  // the public definition, such that all public definitions can be mapped to
-  // an internal definition in `CFX_DefaultRenderDevice`. A public definition
-  // value might not be meaningful for a particular build configuration, which
-  // would mean use of that value is an error for that build.
-
-  // AGG is always present in a build. |FPDF_RENDERERTYPE_SKIA| is valid to use
-  // only if it is included in the build.
-#if defined(PDF_USE_SKIA)
-  // This build configuration has the option for runtime renderer selection.
-  if (public_type == FPDF_RENDERERTYPE_AGG ||
-      public_type == FPDF_RENDERERTYPE_SKIA) {
-    CFX_DefaultRenderDevice::SetRendererType(
-        static_cast<CFX_DefaultRenderDevice::RendererType>(public_type));
-    return;
-  }
-  CHECK(false);
-#else
-  // `FPDF_RENDERERTYPE_AGG` is used for fully AGG builds.
-  CHECK_EQ(public_type, FPDF_RENDERERTYPE_AGG);
-#endif
-}
-
-void ResetRendererType() {
-#if defined(PDF_USE_SKIA)
-  CFX_DefaultRenderDevice::SetRendererType(
-      CFX_DefaultRenderDevice::kDefaultRenderer);
-#endif
-}
 
 RetainPtr<const CPDF_Object> GetXFAEntryFromDocument(const CPDF_Document* doc) {
   const CPDF_Dictionary* root = doc->GetRoot();
@@ -158,7 +120,8 @@ RetainPtr<const CPDF_Object> GetXFAEntryFromDocument(const CPDF_Document* doc) {
     return nullptr;
   }
 
-  RetainPtr<const CPDF_Dictionary> acro_form = root->GetDictFor("AcroForm");
+  RetainPtr<const CPDF_Dictionary> acro_form =
+      root->GetDictFor(pdfium::catalog::kAcroForm);
   return acro_form ? acro_form->GetObjectFor("XFA") : nullptr;
 }
 
@@ -239,15 +202,58 @@ FPDF_InitLibraryWithConfig(const FPDF_LIBRARY_CONFIG* config) {
   if (g_bLibraryInitialized) {
     return;
   }
-
-  FX_InitializeMemoryAllocators();
   CFX_Timer::InitializeGlobals();
-  CFX_GEModule::Create(config ? config->m_pUserFontPaths : nullptr);
-  pdfium::InitializePageModule();
 
+  CFX_GEModule::RendererType renderer_type =
+      CFX_GEModule::RendererType::kDefault;
+  if (config && config->version >= 4) {
 #if defined(PDF_USE_SKIA)
-  CFX_GlyphCache::InitializeGlobals();
+    CHECK(config->m_RendererType == FPDF_RENDERERTYPE_AGG ||
+          config->m_RendererType == FPDF_RENDERERTYPE_SKIA);
+    renderer_type =
+        static_cast<CFX_GEModule::RendererType>(config->m_RendererType);
+#else
+    // AGG-only builds should always use `FPDF_RENDERERTYPE_AGG`.
+    CHECK_EQ(config->m_RendererType, FPDF_RENDERERTYPE_AGG);
 #endif
+  }
+
+  CFX_FontMgr::FontBackend backend = CFX_FontMgr::FontBackend::kFreeType;
+  if (config && config->version >= 5) {
+#if defined(PDF_USE_SKIA)
+    CHECK(config->m_FontLibraryType == FPDF_FONTBACKENDTYPE_FREETYPE ||
+          config->m_FontLibraryType == FPDF_FONTBACKENDTYPE_FONTATIONS);
+    if (config->m_FontLibraryType == FPDF_FONTBACKENDTYPE_FONTATIONS) {
+      CHECK_EQ(renderer_type, CFX_GEModule::RendererType::kSkia);
+      backend = CFX_FontMgr::FontBackend::kFontations;
+    }
+#else
+    // AGG-only builds should always use `FPDF_FONTBACKENDTYPE_FREETYPE`.
+    CHECK_EQ(config->m_FontLibraryType, FPDF_FONTBACKENDTYPE_FREETYPE);
+#endif
+  }
+#if defined(PDF_ENABLE_BROTLI)
+  if (config && config->version >= 6) {
+    BrotliDecoder::SetBrotliEnabled(config->m_BrotliEnabled);
+  }
+#endif
+
+  std::optional<pdfium::span<const char* const>> user_font_paths_opt;
+  if (config && config->m_pUserFontPaths) {
+    size_t count = 0;
+    // SAFETY: `m_pUserFontPaths` is a null-pointer-terminated array per
+    // public API contract.
+    UNSAFE_BUFFERS({
+      while (config->m_pUserFontPaths[count]) {
+        ++count;
+      }
+      user_font_paths_opt = pdfium::span(config->m_pUserFontPaths, count);
+    });
+  }
+  CFX_GEModule::Create(user_font_paths_opt, renderer_type, backend);
+
+  fxcodec::RegisterEncoders();
+  pdfium::InitializePageModule();
 
 #ifdef PDF_ENABLE_XFA
   CPDFXFA_ModuleInit();
@@ -257,10 +263,6 @@ FPDF_InitLibraryWithConfig(const FPDF_LIBRARY_CONFIG* config) {
     void* platform = config->version >= 3 ? config->m_pPlatform : nullptr;
     IJS_Runtime::Initialize(config->m_v8EmbedderSlot, config->m_pIsolate,
                             platform);
-
-    if (config->version >= 4) {
-      SetRendererType(config->m_RendererType);
-    }
   }
   g_bLibraryInitialized = true;
 }
@@ -271,22 +273,15 @@ FPDF_EXPORT void FPDF_CALLCONV FPDF_DestroyLibrary() {
   }
 
   // Note: we teardown/destroy things in reverse order.
-  ResetRendererType();
-
   IJS_Runtime::Destroy();
 
 #ifdef PDF_ENABLE_XFA
   CPDFXFA_ModuleDestroy();
 #endif  // PDF_ENABLE_XFA
 
-#if defined(PDF_USE_SKIA)
-  CFX_GlyphCache::DestroyGlobals();
-#endif
-
   pdfium::DestroyPageModule();
   CFX_GEModule::Destroy();
   CFX_Timer::DestroyGlobals();
-  FX_DestroyMemoryAllocators();
 
   g_bLibraryInitialized = false;
 }
@@ -303,7 +298,7 @@ FPDF_EXPORT FPDF_BOOL FPDF_CALLCONV FPDF_SetPrintMode(int mode) {
     return FALSE;
   }
 
-  g_pdfium_print_mode = static_cast<WindowsPrintMode>(mode);
+  CFX_GEModule::SetPrintMode(static_cast<WindowsPrintMode>(mode));
   return TRUE;
 }
 #endif  // BUILDFLAG(IS_WIN)
@@ -312,7 +307,7 @@ FPDF_EXPORT FPDF_DOCUMENT FPDF_CALLCONV
 FPDF_LoadDocument(FPDF_STRING file_path, FPDF_BYTESTRING password) {
   // NOTE: the creation of the file needs to be by the embedder on the
   // other side of this API.
-  return LoadDocumentImpl(IFX_SeekableReadStream::CreateFromFilename(file_path),
+  return LoadDocumentImpl(CFX_FileAccessStream::CreateFromFilename(file_path),
                           password);
 }
 
@@ -327,7 +322,8 @@ FPDF_EXPORT int FPDF_CALLCONV FPDF_GetFormType(FPDF_DOCUMENT document) {
     return FORMTYPE_NONE;
   }
 
-  RetainPtr<const CPDF_Dictionary> pAcroForm = pRoot->GetDictFor("AcroForm");
+  RetainPtr<const CPDF_Dictionary> pAcroForm =
+      pRoot->GetDictFor(pdfium::catalog::kAcroForm);
   if (!pAcroForm) {
     return FORMTYPE_NONE;
   }
@@ -348,9 +344,9 @@ FPDF_EXPORT FPDF_BOOL FPDF_CALLCONV FPDF_LoadXFA(FPDF_DOCUMENT document) {
     return false;
   }
 
-  auto* pContext = static_cast<CPDFXFA_Context*>(doc->GetExtension());
-  if (pContext) {
-    return pContext->LoadXFADoc();
+  auto* context = static_cast<CPDFXFA_Context*>(doc->GetExtension());
+  if (context) {
+    return context->LoadXFADoc();
   }
 #endif  // PDF_ENABLE_XFA
   return false;
@@ -410,7 +406,7 @@ FPDF_EXPORT FPDF_BOOL FPDF_CALLCONV FPDF_GetFileVersion(FPDF_DOCUMENT doc,
 
   const CPDF_Dictionary* root_dict = document->GetRoot();
   if (root_dict) {
-    ByteString version = root_dict->GetNameFor("Version");
+    ByteString version = root_dict->GetNameFor(pdfium::catalog::kVersion);
     if (!version.IsEmpty()) {
       // Check for valid PDF version format "X.Y"
       const bool has_valid_length = version.GetLength() == 3;
@@ -479,15 +475,14 @@ FPDF_EXPORT FPDF_PAGE FPDF_CALLCONV FPDF_LoadPage(FPDF_DOCUMENT document,
   }
 
 #ifdef PDF_ENABLE_XFA
-  auto* pContext = static_cast<CPDFXFA_Context*>(doc->GetExtension());
-  if (pContext) {
-    return FPDFPageFromIPDFPage(
-        pContext->GetOrCreateXFAPage(page_index).Leak());
+  auto* context = static_cast<CPDFXFA_Context*>(doc->GetExtension());
+  if (context) {
+    return FPDFPageFromIPDFPage(context->GetOrCreateXFAPage(page_index).Leak());
   }
 #endif  // PDF_ENABLE_XFA
 
   RetainPtr<CPDF_Dictionary> dict = doc->GetMutablePageDictionary(page_index);
-  if (!dict) {
+  if (!CPDF_Page::IsValidPageDictLoose(dict)) {
     return nullptr;
   }
 
@@ -609,7 +604,7 @@ void RenderBitmap(CFX_RenderDevice* device,
 
   dest->Clear(0xffffffff);
   dest->CompositeBitmap(0, 0, size_x_bm, size_y_bm, std::move(source), 0, 0,
-                        BlendMode::kNormal, nullptr, false);
+                        BlendMode::kNormal);
 
   if (device->GetDeviceType() == DeviceType::kPrinter) {
     device->StretchDIBits(std::move(dest), mask_area.left, mask_area.top,
@@ -645,15 +640,18 @@ FPDF_EXPORT FPDF_BOOL FPDF_CALLCONV FPDF_RenderPage(HDC dc,
   // individually is inefficient and unlikely to significantly improve spool
   // size.
   const bool bEnableImageMasks =
-      g_pdfium_print_mode == WindowsPrintMode::kEmfImageMasks;
+      CFX_GEModule::GetPrintMode() == WindowsPrintMode::kEmfImageMasks;
   const bool bNewBitmap = pPage->BackgroundAlphaNeeded() ||
                           (pPage->HasImageMask() && !bEnableImageMasks) ||
                           pPage->GetMaskBoundingBoxes().size() > 100;
   const bool bHasMask = pPage->HasImageMask() && !bNewBitmap;
   auto* render_data = CPDF_DocRenderData::FromDocument(pPage->GetDocument());
   if (!bNewBitmap && !bHasMask) {
-    context->device_ = std::make_unique<CPDF_WindowsRenderDevice>(
+    context->device_ = CFX_RenderDevice::CreateForWindowsDC(
         dc, render_data->GetPSFontTracker());
+    if (!context->device_) {
+      return false;
+    }
     CPDFSDK_RenderPageWithContext(context, pPage, start_x, start_y, size_x,
                                   size_y, rotate, flags,
                                   /*color_scheme=*/nullptr,
@@ -665,13 +663,16 @@ FPDF_EXPORT FPDF_BOOL FPDF_CALLCONV FPDF_RenderPage(HDC dc,
   if (!pBitmap->Create(size_x, size_y, FXDIB_Format::kBgra)) {
     return false;
   }
-  if (!CFX_DefaultRenderDevice::UseSkiaRenderer()) {
+#if defined(PDF_USE_SKIA)
+  if (!CFX_GEModule::Get()->UseSkiaRenderer()) {
     // Not needed by Skia. Call it for AGG to preserve pre-existing behavior.
     pBitmap->Clear(0x00ffffff);
   }
-
-  auto device = std::make_unique<CFX_DefaultRenderDevice>();
-  device->Attach(pBitmap);
+#endif
+  auto device = CFX_RenderDevice::CreateForBitmap(pBitmap);
+  if (!device) {
+    return false;
+  }
   context->device_ = std::move(device);
   if (bHasMask) {
     context->options_ = std::make_unique<CPDF_RenderOptions>();
@@ -684,22 +685,27 @@ FPDF_EXPORT FPDF_BOOL FPDF_CALLCONV FPDF_RenderPage(HDC dc,
                                 /*pause=*/nullptr);
 
   if (!bHasMask) {
-    CPDF_WindowsRenderDevice win_dc(dc, render_data->GetPSFontTracker());
+    std::unique_ptr<CFX_RenderDevice> win_dc =
+        CFX_RenderDevice::CreateForWindowsDC(dc,
+                                             render_data->GetPSFontTracker());
+    if (!win_dc) {
+      return false;
+    }
     bool bitsStretched = false;
-    if (win_dc.GetDeviceType() == DeviceType::kPrinter) {
+    if (win_dc->GetDeviceType() == DeviceType::kPrinter) {
       auto dest_bitmap = pdfium::MakeRetain<CFX_DIBitmap>();
       if (dest_bitmap->Create(size_x, size_y, FXDIB_Format::kBgrx)) {
         std::ranges::fill(dest_bitmap->GetWritableBuffer().first(
                               pBitmap->GetPitch() * size_y),
                           -1);
         dest_bitmap->CompositeBitmap(0, 0, size_x, size_y, pBitmap, 0, 0,
-                                     BlendMode::kNormal, nullptr, false);
-        win_dc.StretchDIBits(std::move(dest_bitmap), 0, 0, size_x, size_y);
+                                     BlendMode::kNormal);
+        win_dc->StretchDIBits(std::move(dest_bitmap), 0, 0, size_x, size_y);
         bitsStretched = true;
       }
     }
     if (!bitsStretched) {
-      win_dc.SetDIBits(std::move(pBitmap), 0, 0);
+      win_dc->SetDIBits(std::move(pBitmap), 0, 0);
     }
     return true;
   }
@@ -721,8 +727,11 @@ FPDF_EXPORT FPDF_BOOL FPDF_CALLCONV FPDF_RenderPage(HDC dc,
   owned_context = std::make_unique<CPDF_PageRenderContext>();
   context = owned_context.get();
   pPage->SetRenderContext(std::move(owned_context));
-  context->device_ = std::make_unique<CPDF_WindowsRenderDevice>(
-      dc, render_data->GetPSFontTracker());
+  context->device_ =
+      CFX_RenderDevice::CreateForWindowsDC(dc, render_data->GetPSFontTracker());
+  if (!context->device_) {
+    return false;
+  }
   context->options_ = std::make_unique<CPDF_RenderOptions>();
   context->options_->GetOptions().bBreakForMasks = true;
 
@@ -773,9 +782,11 @@ FPDF_EXPORT void FPDF_CALLCONV FPDF_RenderPageBitmap(FPDF_BITMAP bitmap,
 #if defined(PDF_USE_SKIA)
   CFX_DIBitmap::ScopedPremultiplier scoped_premultiplier(pBitmap);
 #endif
-  auto device = std::make_unique<CFX_DefaultRenderDevice>();
-  device->AttachWithRgbByteOrder(std::move(pBitmap),
-                                 !!(flags & FPDF_REVERSE_BYTE_ORDER));
+  auto device = CFX_RenderDevice::CreateForBitmap(
+      std::move(pBitmap), !!(flags & FPDF_REVERSE_BYTE_ORDER));
+  if (!device) {
+    return;
+  }
   context->device_ = std::move(device);
 
   CPDFSDK_RenderPageWithContext(context, pPage, start_x, start_y, size_x,
@@ -809,9 +820,11 @@ FPDF_RenderPageBitmapWithMatrix(FPDF_BITMAP bitmap,
 #if defined(PDF_USE_SKIA)
   CFX_DIBitmap::ScopedPremultiplier scoped_premultiplier(pBitmap);
 #endif
-  auto device = std::make_unique<CFX_DefaultRenderDevice>();
-  device->AttachWithRgbByteOrder(std::move(pBitmap),
-                                 !!(flags & FPDF_REVERSE_BYTE_ORDER));
+  auto device = CFX_RenderDevice::CreateForBitmap(
+      std::move(pBitmap), !!(flags & FPDF_REVERSE_BYTE_ORDER));
+  if (!device) {
+    return;
+  }
   context->device_ = std::move(device);
 
   CFX_FloatRect clipping_rect;
@@ -848,8 +861,8 @@ FPDF_EXPORT void FPDF_CALLCONV FPDF_RenderPageSkia(FPDF_SKIA_CANVAS canvas,
   CPDF_Page::RenderContextClearer clearer(cpdf_page);
   cpdf_page->SetRenderContext(std::move(owned_context));
 
-  auto device = std::make_unique<CFX_DefaultRenderDevice>();
-  if (!device->AttachCanvas(*sk_canvas)) {
+  auto device = CFX_RenderDevice::CreateForSkiaCanvas(*sk_canvas);
+  if (!device) {
     return;
   }
   context->device_ = std::move(device);
@@ -998,8 +1011,8 @@ FPDF_EXPORT int FPDF_CALLCONV FPDFBitmap_GetFormat(FPDF_BITMAP bitmap) {
       return FPDFBitmap_BGRA;
 #if defined(PDF_USE_SKIA)
     case FXDIB_Format::kBgraPremul:
-      return CFX_DefaultRenderDevice::UseSkiaRenderer() ? FPDFBitmap_BGRA_Premul
-                                                        : FPDFBitmap_Unknown;
+      return CFX_GEModule::Get()->UseSkiaRenderer() ? FPDFBitmap_BGRA_Premul
+                                                    : FPDFBitmap_Unknown;
 #endif
     default:
       return FPDFBitmap_Unknown;
@@ -1036,21 +1049,24 @@ FPDF_EXPORT FPDF_BOOL FPDF_CALLCONV FPDFBitmap_FillRect(FPDF_BITMAP bitmap,
     color |= 0xFF000000;
   }
 
-  // Let CFX_DefaultRenderDevice handle the 8-bit case.
+  // Let CFX_RenderDevice handle the 8-bit case.
   const int bpp = pBitmap->GetBPP();
   if (bpp == 8) {
-    CFX_DefaultRenderDevice device;
-    device.Attach(std::move(pBitmap));
-    return device.FillRect(fill_rect, static_cast<uint32_t>(color));
+    std::unique_ptr<CFX_RenderDevice> device =
+        CFX_RenderDevice::CreateForBitmap(std::move(pBitmap));
+    if (!device) {
+      return false;
+    }
+    return device->FillRect(fill_rect, static_cast<uint32_t>(color));
   }
 
-  // Handle filling 24/32-bit bitmaps directly without CFX_DefaultRenderDevice.
-  // When CFX_DefaultRenderDevice is using Skia, this avoids extra work to
+  // Handle filling 24/32-bit bitmaps directly without CFX_RenderDevice.
+  // When CFX_RenderDevice is using Skia, this avoids extra work to
   // change `pBitmap` to be premultiplied and back, or extra work to change
   // `pBitmap` to 32 BPP and back.
   fill_rect.Intersect(FX_RECT(0, 0, pBitmap->GetWidth(), pBitmap->GetHeight()));
   if (fill_rect.IsEmpty()) {
-    // CFX_DefaultRenderDevice treats this as success. Match that.
+    // CFX_RenderDevice treats this as success. Match that.
     return true;
   }
 
@@ -1122,9 +1138,9 @@ FPDF_GetPageSizeByIndexF(FPDF_DOCUMENT document,
     return false;
   }
 
-  auto* pContext = static_cast<CPDFXFA_Context*>(doc->GetExtension());
-  if (pContext) {
-    RetainPtr<CPDFXFA_Page> pPage = pContext->GetOrCreateXFAPage(page_index);
+  auto* context = static_cast<CPDFXFA_Context*>(doc->GetExtension());
+  if (context) {
+    RetainPtr<CPDFXFA_Page> pPage = context->GetOrCreateXFAPage(page_index);
     if (!pPage) {
       return false;
     }
@@ -1136,7 +1152,7 @@ FPDF_GetPageSizeByIndexF(FPDF_DOCUMENT document,
 #endif  // PDF_ENABLE_XFA
 
   RetainPtr<CPDF_Dictionary> dict = doc->GetMutablePageDictionary(page_index);
-  if (!dict) {
+  if (!CPDF_Page::IsValidPageDictLoose(dict)) {
     return false;
   }
 
@@ -1267,7 +1283,8 @@ FPDF_CountNamedDests(FPDF_DOCUMENT document) {
 
   auto name_tree = CPDF_NameTree::Create(doc, "Dests");
   FX_SAFE_UINT32 count = name_tree ? name_tree->GetCount() : 0;
-  RetainPtr<const CPDF_Dictionary> pOldStyleDests = pRoot->GetDictFor("Dests");
+  RetainPtr<const CPDF_Dictionary> pOldStyleDests =
+      pRoot->GetDictFor(pdfium::catalog::kDests);
   if (pOldStyleDests) {
     count += pOldStyleDests->size();
   }
@@ -1394,7 +1411,8 @@ FPDF_EXPORT FPDF_DEST FPDF_CALLCONV FPDF_GetNamedDest(FPDF_DOCUMENT document,
   if (static_cast<size_t>(index) >= name_tree_count) {
     // If |index| is out of bounds, then try to retrieve the Nth old style named
     // destination. Where N is 0-indexed, with N = index - name_tree_count.
-    RetainPtr<const CPDF_Dictionary> pDest = pRoot->GetDictFor("Dests");
+    RetainPtr<const CPDF_Dictionary> pDest =
+        pRoot->GetDictFor(pdfium::catalog::kDests);
     if (!pDest) {
       return nullptr;
     }

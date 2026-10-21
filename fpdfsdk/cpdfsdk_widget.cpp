@@ -23,7 +23,9 @@
 #include "core/fpdfdoc/cpdf_iconfit.h"
 #include "core/fpdfdoc/cpdf_interactiveform.h"
 #include "core/fxcrt/check.h"
+#include "core/fxcrt/check_op.h"
 #include "core/fxcrt/notreached.h"
+#include "core/fxcrt/retain_ptr.h"
 #include "core/fxge/cfx_fillrenderoptions.h"
 #include "core/fxge/cfx_graphstatedata.h"
 #include "core/fxge/cfx_path.h"
@@ -56,14 +58,14 @@ CPDFSDK_Widget::~CPDFSDK_Widget() {
 
 #ifdef PDF_ENABLE_XFA
 CXFA_FFWidget* CPDFSDK_Widget::GetMixXFAWidget() const {
-  CPDF_Document::Extension* pContext =
+  CPDF_Document::Extension* context =
       GetPageView()->GetFormFillEnv()->GetDocExtension();
-  if (!pContext || !pContext->ContainsExtensionForegroundForm()) {
+  if (!context || !context->ContainsExtensionForegroundForm()) {
     return nullptr;
   }
 
   CXFA_FFDocView* pDocView =
-      static_cast<CPDFXFA_Context*>(pContext)->GetXFADocView();
+      static_cast<CPDFXFA_Context*>(context)->GetXFADocView();
   if (!pDocView) {
     return nullptr;
   }
@@ -86,14 +88,14 @@ CXFA_FFWidget* CPDFSDK_Widget::GetMixXFAWidget() const {
 }
 
 CXFA_FFWidget* CPDFSDK_Widget::GetGroupMixXFAWidget() const {
-  CPDF_Document::Extension* pContext =
+  CPDF_Document::Extension* context =
       GetPageView()->GetFormFillEnv()->GetDocExtension();
-  if (!pContext || !pContext->ContainsExtensionForegroundForm()) {
+  if (!context || !context->ContainsExtensionForegroundForm()) {
     return nullptr;
   }
 
   CXFA_FFDocView* pDocView =
-      static_cast<CPDFXFA_Context*>(pContext)->GetXFADocView();
+      static_cast<CPDFXFA_Context*>(context)->GetXFADocView();
   if (!pDocView) {
     return nullptr;
   }
@@ -103,14 +105,14 @@ CXFA_FFWidget* CPDFSDK_Widget::GetGroupMixXFAWidget() const {
 }
 
 CXFA_FFWidgetHandler* CPDFSDK_Widget::GetXFAWidgetHandler() const {
-  CPDF_Document::Extension* pContext =
+  CPDF_Document::Extension* context =
       GetPageView()->GetFormFillEnv()->GetDocExtension();
-  if (!pContext || !pContext->ContainsExtensionForegroundForm()) {
+  if (!context || !context->ContainsExtensionForegroundForm()) {
     return nullptr;
   }
 
   CXFA_FFDocView* pDocView =
-      static_cast<CPDFXFA_Context*>(pContext)->GetXFADocView();
+      static_cast<CPDFXFA_Context*>(context)->GetXFADocView();
   return pDocView ? pDocView->GetWidgetHandler() : nullptr;
 }
 
@@ -216,9 +218,9 @@ bool CPDFSDK_Widget::HasXFAAAction(PDFSDK_XFAAActionType eXFAAAT) const {
 bool CPDFSDK_Widget::OnXFAAAction(PDFSDK_XFAAActionType eXFAAAT,
                                   CFFL_FieldAction* data,
                                   const CPDFSDK_PageView* pPageView) {
-  auto* pContext = static_cast<CPDFXFA_Context*>(
+  auto* context = static_cast<CPDFXFA_Context*>(
       GetPageView()->GetFormFillEnv()->GetDocExtension());
-  if (!pContext) {
+  if (!context) {
     return false;
   }
 
@@ -257,7 +259,7 @@ bool CPDFSDK_Widget::OnXFAAAction(PDFSDK_XFAAActionType eXFAAAT,
   }
 
   bool ret = pWidget->ProcessEventUnderHandler(&param, pXFAWidgetHandler);
-  CXFA_FFDocView* pDocView = pContext->GetXFADocView();
+  CXFA_FFDocView* pDocView = context->GetXFADocView();
   if (pDocView) {
     pDocView->UpdateDocView();
   }
@@ -319,9 +321,9 @@ bool CPDFSDK_Widget::HandleXFAAAction(
     CPDF_AAction::AActionType type,
     CFFL_FieldAction* data,
     CPDFSDK_FormFillEnvironment* pFormFillEnv) {
-  auto* pContext =
+  auto* context =
       static_cast<CPDFXFA_Context*>(pFormFillEnv->GetDocExtension());
-  if (!pContext) {
+  if (!context) {
     return false;
   }
 
@@ -351,7 +353,7 @@ bool CPDFSDK_Widget::HandleXFAAAction(
   param.modifier_ = data->bModifier;
   param.prev_text_ = data->sValue;
   bool ret = hWidget->ProcessEventUnderHandler(&param, pXFAWidgetHandler);
-  CXFA_FFDocView* pDocView = pContext->GetXFADocView();
+  CXFA_FFDocView* pDocView = context->GetXFADocView();
   if (pDocView) {
     pDocView->UpdateDocView();
   }
@@ -414,16 +416,16 @@ FormFieldType CPDFSDK_Widget::GetFieldType() const {
 }
 
 void CPDFSDK_Widget::SetRect(const CFX_FloatRect& rect) {
-  DCHECK(rect.right - rect.left >= 1.0f);
-  DCHECK(rect.top - rect.bottom >= 1.0f);
+  DCHECK_GE(rect.right - rect.left, 1.0f);
+  DCHECK_GE(rect.top - rect.bottom, 1.0f);
   GetMutableAnnotDict()->SetRectFor(pdfium::annotation::kRect, rect);
 }
 
 bool CPDFSDK_Widget::IsAppearanceValid() {
 #ifdef PDF_ENABLE_XFA
-  CPDF_Document::Extension* pContext =
+  CPDF_Document::Extension* context =
       GetPageView()->GetFormFillEnv()->GetDocExtension();
-  if (pContext && pContext->ContainsExtensionFullForm()) {
+  if (context && context->ContainsExtensionFullForm()) {
     return true;
   }
 #endif  // PDF_ENABLE_XFA
@@ -1068,7 +1070,7 @@ CFX_Color CPDFSDK_Widget::GetTextPWLColor() const {
   CPDF_FormControl* pFormCtrl = GetFormControl();
   std::optional<CFX_Color> crText =
       pFormCtrl->GetDefaultAppearance().GetColor();
-  return crText.value_or(CFX_Color(CFX_Color::Type::kGray, 0));
+  return crText.value_or(CFX_Color::MakeGray(0.0f));
 }
 
 CFX_Color CPDFSDK_Widget::GetBorderPWLColor() const {
@@ -1119,9 +1121,8 @@ void CPDFSDK_Widget::OnLoad() {
     }
   }
 #ifdef PDF_ENABLE_XFA
-  auto* pContext =
-      pObserved->GetPageView()->GetFormFillEnv()->GetDocExtension();
-  if (pContext && pContext->ContainsExtensionForegroundForm()) {
+  auto* context = pObserved->GetPageView()->GetFormFillEnv()->GetDocExtension();
+  if (context && context->ContainsExtensionForegroundForm()) {
     if (!pObserved->IsAppearanceValid() && !pObserved->GetValue().IsEmpty()) {
       pObserved->ResetXFAAppearance(CPDFSDK_Widget::kValueUnchanged);
     }

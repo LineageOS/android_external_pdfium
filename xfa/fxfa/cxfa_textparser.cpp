@@ -211,12 +211,12 @@ RetainPtr<CFX_CSSComputedStyle> CXFA_TextParser::ComputeStyle(
     return nullptr;
   }
 
-  Context* pContext = it->second.get();
-  if (!pContext) {
+  Context* context = it->second.get();
+  if (!context) {
     return nullptr;
   }
 
-  pContext->SetParentStyle(pParentStyle);
+  context->SetParentStyle(pParentStyle);
 
   auto tagProvider = ParseTagInfo(pXMLNode);
   if (tagProvider->content_) {
@@ -224,7 +224,7 @@ RetainPtr<CFX_CSSComputedStyle> CXFA_TextParser::ComputeStyle(
   }
 
   auto pStyle = CreateStyle(pParentStyle);
-  selector_->ComputeStyle(pContext->GetDecls(),
+  selector_->ComputeStyle(context->GetDecls(),
                           tagProvider->GetAttribute(L"style"),
                           tagProvider->GetAttribute(L"align"), pStyle.Get());
   return pStyle;
@@ -411,9 +411,9 @@ int32_t CXFA_TextParser::GetHorScale(CXFA_TextProvider* pTextProvider,
     while (pXMLNode) {
       auto it = map_xmlnode_to_parse_context_.find(pXMLNode);
       if (it != map_xmlnode_to_parse_context_.end()) {
-        Context* pContext = it->second.get();
-        if (pContext && pContext->GetParentStyle() &&
-            pContext->GetParentStyle()->GetCustomStyle(
+        Context* context = it->second.get();
+        if (context && context->GetParentStyle() &&
+            context->GetParentStyle()->GetCustomStyle(
                 L"xfa-font-horizontal-scale", &wsValue)) {
           return wsValue.GetInteger();
         }
@@ -546,13 +546,13 @@ std::optional<WideString> CXFA_TextParser::GetEmbeddedObj(
     return std::nullopt;
   }
 
-  WideString wsAttr = pElement->GetAttribute(L"xfa:embed");
-  if (wsAttr.IsEmpty()) {
+  WideString embed_attr = pElement->GetAttribute(L"xfa:embed");
+  WideStringView embed_attr_view = embed_attr.AsStringView();
+  if (embed_attr_view.IsEmpty()) {
     return std::nullopt;
   }
-
-  if (wsAttr[0] == L'#') {
-    wsAttr.Delete(0);
+  if (embed_attr_view.Front() == L'#') {
+    embed_attr_view = embed_attr_view.Substr(1);
   }
 
   WideString ws =
@@ -567,7 +567,7 @@ std::optional<WideString> CXFA_TextParser::GetEmbeddedObj(
     return std::nullopt;
   }
 
-  return pTextProvider->GetEmbeddedObj(wsAttr);
+  return pTextProvider->GetEmbeddedObj(embed_attr_view);
 }
 
 CXFA_TextParser::Context* CXFA_TextParser::GetParseContextFromMap(

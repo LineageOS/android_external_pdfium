@@ -27,6 +27,7 @@
 #include "core/fxcrt/autorestorer.h"
 #include "core/fxcrt/check.h"
 #include "core/fxcrt/fx_string_wrappers.h"
+#include "core/fxcrt/retain_ptr.h"
 #include "core/fxge/cfx_graphstatedata.h"
 #include "core/fxge/cfx_path.h"
 #include "fpdfsdk/cpdfsdk_annot.h"
@@ -212,11 +213,8 @@ void CPDFSDK_InteractiveForm::AddMap(CPDF_FormControl* pControl,
   map_[pdfium::WrapUnowned(pControl)] = pWidget;
 }
 
-void CPDFSDK_InteractiveForm::RemoveMap(CPDF_FormControl* pControl) {
-  auto it = map_.find(pControl);
-  if (it != map_.end()) {
-    map_.erase(it);
-  }
+void CPDFSDK_InteractiveForm::RemoveMap(CPDF_FormControl* control) {
+  map_.erase(control);
 }
 
 void CPDFSDK_InteractiveForm::EnableCalculate(bool bEnabled) {
@@ -269,6 +267,7 @@ void CPDFSDK_InteractiveForm::OnCalculate(CPDF_FormField* pFormField) {
     return;
   }
 
+  RetainPtr<CPDF_FormField> triggering_protector(pFormField);
   IJS_Runtime* pRuntime = form_fill_env_->GetIJSRuntime();
   int nSize = interactive_form_->CountFieldsInCalculationOrder();
   for (int i = 0; i < nSize; i++) {
@@ -277,6 +276,7 @@ void CPDFSDK_InteractiveForm::OnCalculate(CPDF_FormField* pFormField) {
       continue;
     }
 
+    RetainPtr<CPDF_FormField> field_protector(pField);
     FormFieldType fieldType = pField->GetFieldType();
     if (!IsFormFieldTypeComboOrText(fieldType)) {
       continue;
@@ -300,10 +300,10 @@ void CPDFSDK_InteractiveForm::OnCalculate(CPDF_FormField* pFormField) {
     WideString sOldValue = pField->GetValue();
     WideString sValue = sOldValue;
     bool bRC = true;
-    IJS_Runtime::ScopedEventContext pContext(pRuntime);
-    pContext->OnField_Calculate(pFormField, pField, &sValue, &bRC);
+    IJS_Runtime::ScopedEventContext context(pRuntime);
+    context->OnField_Calculate(pFormField, pField, &sValue, &bRC);
 
-    std::optional<IJS_Runtime::JS_Error> err = pContext->RunScript(csJS);
+    std::optional<IJS_Runtime::JS_Error> err = context->RunScript(csJS);
     if (!err.has_value() && bRC && sValue != sOldValue) {
       pField->SetValue(sValue, NotificationOption::kNotify);
     }
@@ -316,6 +316,7 @@ std::optional<WideString> CPDFSDK_InteractiveForm::OnFormat(
     return std::nullopt;
   }
 
+  RetainPtr<CPDF_FormField> protector(pFormField);
   WideString sValue = pFormField->GetValue();
   IJS_Runtime* pRuntime = form_fill_env_->GetIJSRuntime();
   if (pFormField->GetFieldType() == FormFieldType::kComboBox &&
@@ -332,9 +333,9 @@ std::optional<WideString> CPDFSDK_InteractiveForm::OnFormat(
     if (action.HasDict()) {
       WideString script = action.GetJavaScript();
       if (!script.IsEmpty()) {
-        IJS_Runtime::ScopedEventContext pContext(pRuntime);
-        pContext->OnField_Format(pFormField, &sValue);
-        std::optional<IJS_Runtime::JS_Error> err = pContext->RunScript(script);
+        IJS_Runtime::ScopedEventContext context(pRuntime);
+        context->OnField_Format(pFormField, &sValue);
+        std::optional<IJS_Runtime::JS_Error> err = context->RunScript(script);
         if (!err.has_value()) {
           return sValue;
         }
@@ -561,6 +562,7 @@ std::vector<CPDF_FormField*> CPDFSDK_InteractiveForm::GetFieldFromObjects(
 
 bool CPDFSDK_InteractiveForm::BeforeValueChange(CPDF_FormField* pField,
                                                 const WideString& csValue) {
+  RetainPtr<CPDF_FormField> protector(pField);
   FormFieldType fieldType = pField->GetFieldType();
   if (!IsFormFieldTypeComboOrText(fieldType)) {
     return true;
@@ -572,6 +574,7 @@ bool CPDFSDK_InteractiveForm::BeforeValueChange(CPDF_FormField* pField,
 }
 
 void CPDFSDK_InteractiveForm::AfterValueChange(CPDF_FormField* pField) {
+  RetainPtr<CPDF_FormField> protector(pField);
 #ifdef PDF_ENABLE_XFA
   SynchronizeField(pField);
 #endif  // PDF_ENABLE_XFA
@@ -588,6 +591,7 @@ void CPDFSDK_InteractiveForm::AfterValueChange(CPDF_FormField* pField) {
 
 bool CPDFSDK_InteractiveForm::BeforeSelectionChange(CPDF_FormField* pField,
                                                     const WideString& csValue) {
+  RetainPtr<CPDF_FormField> protector(pField);
   if (pField->GetFieldType() != FormFieldType::kListBox) {
     return true;
   }
@@ -598,6 +602,7 @@ bool CPDFSDK_InteractiveForm::BeforeSelectionChange(CPDF_FormField* pField,
 }
 
 void CPDFSDK_InteractiveForm::AfterSelectionChange(CPDF_FormField* pField) {
+  RetainPtr<CPDF_FormField> protector(pField);
   if (pField->GetFieldType() != FormFieldType::kListBox) {
     return;
   }
@@ -608,6 +613,7 @@ void CPDFSDK_InteractiveForm::AfterSelectionChange(CPDF_FormField* pField) {
 }
 
 void CPDFSDK_InteractiveForm::AfterCheckedStatusChange(CPDF_FormField* pField) {
+  RetainPtr<CPDF_FormField> protector(pField);
   FormFieldType fieldType = pField->GetFieldType();
   if (fieldType != FormFieldType::kCheckBox &&
       fieldType != FormFieldType::kRadioButton) {
@@ -640,9 +646,8 @@ bool CPDFSDK_InteractiveForm::IsNeedHighLight(FormFieldType fieldType) const {
 }
 
 void CPDFSDK_InteractiveForm::RemoveAllHighLights() {
-  std::fill(std::begin(highlight_color_), std::end(highlight_color_),
-            kWhiteBGR);
-  std::fill(std::begin(needs_highlight_), std::end(needs_highlight_), false);
+  std::ranges::fill(highlight_color_, kWhiteBGR);
+  std::ranges::fill(needs_highlight_, false);
 }
 
 void CPDFSDK_InteractiveForm::SetHighlightColor(FX_COLORREF clr,

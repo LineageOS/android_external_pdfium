@@ -44,6 +44,17 @@
 #define JSPLATFORM_BEEP_STATUS 3          // Status
 #define JSPLATFORM_BEEP_DEFAULT 4         // Default
 
+// Text direction for form fields.
+typedef enum {
+  // Unknown or error state.
+  FPDF_TEXTDIR_UNKNOWN = 0,
+  // Represents the default layout behavior. This means the text direction is
+  // determined by the Unicode Bidi Algorithm.
+  FPDF_TEXTDIR_AUTO = 1,
+  FPDF_TEXTDIR_LTR = 2,
+  FPDF_TEXTDIR_RTL = 3,
+} FPDF_TEXT_DIRECTION;
+
 // Exported Functions
 #ifdef __cplusplus
 extern "C" {
@@ -1743,42 +1754,6 @@ FPDF_EXPORT void FPDF_CALLCONV FPDF_FFLDraw(FPDF_FORMHANDLE hHandle,
                                             int rotate,
                                             int flags);
 
-/*
-* Function: FPDF_FFLDrawWithMatrix
-*       Render FormFields and popup window on a page to a device independent
-*       bitmap.
-* Parameters:
-*       hHandle      -   Handle to the form fill module, as returned by
-*                        FPDFDOC_InitFormFillEnvironment().
-*       bitmap       -   Handle to the device independent bitmap (as the
-*                        output buffer). Bitmap handles can be created by
-*                        FPDFBitmap_Create().
-*       matrix       -   The transform matrix, which must be invertible.
-*                        See PDF Reference 1.7, 4.2.2 Common Transformations.
-*       clipping     -   The rect to clip to in device coords.
-*       flags        -   0 for normal display, or combination of flags
-*                        defined above.
-* Return Value:
-*       None.
-* Comments:
-*       This function is designed to render annotations that are
-*       user-interactive, which are widget annotations (for FormFields) and
-*       popup annotations.
-*       With the FPDF_ANNOT flag, this function will render a popup annotation
-*       when users mouse-hover on a non-widget annotation. Regardless of
-*       FPDF_ANNOT flag, this function will always render widget annotations
-*       for FormFields.
-*       In order to implement the FormFill functions, implementation should
-*       call this function after rendering functions, such as
-*       FPDF_RenderPageBitmapWithMatrix(), have finished rendering the page contents.
-*/
-FPDF_EXPORT void FPDF_CALLCONV FPDF_FFLDrawWithMatrix(FPDF_FORMHANDLE hHandle,
-                                                      FPDF_BITMAP bitmap,
-                                                      FPDF_PAGE page,
-                                                      const FS_MATRIX* matrix,
-                                                      const FS_RECTF* clipping,
-                                                      int flags);
-
 #if defined(PDF_USE_SKIA)
 FPDF_EXPORT void FPDF_CALLCONV FPDF_FFLDrawSkia(FPDF_FORMHANDLE hHandle,
                                                 FPDF_SKIA_CANVAS canvas,
@@ -1848,6 +1823,38 @@ FORM_SetIndexSelected(FPDF_FORMHANDLE hHandle,
 //           Not currently supported for XFA forms - will return false.
 FPDF_EXPORT FPDF_BOOL FPDF_CALLCONV
 FORM_IsIndexSelected(FPDF_FORMHANDLE hHandle, FPDF_PAGE page, int index);
+
+// Experimental API
+// Function: FORM_GetTextDirection
+//           Returns the text direction of the given form field annotation.
+// Parameters:
+//           handle      -   Handle to the form fill module. Returned by
+//                           FPDFDOC_InitFormFillEnvironment.
+//           annot       -   Handle to the form field annotation.
+// Return Value:
+//           The in-memory text direction of the given form field annotation.
+//           If the operation fails (e.g., invalid handle), returns
+//           FPDF_TEXTDIR_UNKNOWN.
+FPDF_EXPORT FPDF_TEXT_DIRECTION FPDF_CALLCONV
+FORM_GetTextDirection(FPDF_FORMHANDLE handle, FPDF_ANNOTATION annot);
+
+// Experimental API
+// Function: FORM_SetTextDirection
+//           Sets the text direction of the given form field annotation.
+// Parameters:
+//           handle      -   Handle to the form fill module. Returned by
+//                           FPDFDOC_InitFormFillEnvironment.
+//           annot       -   Handle to the form field annotation.
+//           direction   -   The new text direction. Passing
+//                           FPDF_TEXTDIR_UNKNOWN will fail and return FALSE.
+//                           Note: This only alters the in-memory state of the
+//                           form field and does not modify the PDF document.
+// Return Value:
+//           TRUE on success, FALSE otherwise.
+FPDF_EXPORT FPDF_BOOL FPDF_CALLCONV
+FORM_SetTextDirection(FPDF_FORMHANDLE handle,
+                      FPDF_ANNOTATION annot,
+                      FPDF_TEXT_DIRECTION direction);
 
 // Function: FPDF_LoadXFA
 //          If the document consists of XFA fields, call this method to

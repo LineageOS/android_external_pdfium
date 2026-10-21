@@ -17,7 +17,6 @@
 #include "fxjs/xfa/cfxjse_class.h"
 #include "fxjs/xfa/cfxjse_isolatetracker.h"
 #include "fxjs/xfa/cfxjse_runtimedata.h"
-#include "fxjs/xfa/cfxjse_value.h"
 #include "fxjs/xfa/cjx_object.h"
 #include "v8/include/v8-exception.h"
 #include "v8/include/v8-function.h"
@@ -26,6 +25,7 @@
 #include "xfa/fxfa/parser/cxfa_thisproxy.h"
 
 namespace {
+
 
 const char szCompatibleModeScript[] =
     "(function(global, list) {\n"
@@ -126,15 +126,18 @@ void FXJSE_UpdateObjectBinding(v8::Local<v8::Object> hObject,
   DCHECK(!hObject.IsEmpty());
   DCHECK_EQ(hObject->InternalFieldCount(), 2);
   hObject->SetAlignedPointerInInternalField(
-      0, const_cast<wchar_t*>(kFXJSEHostObjectTag));
-  hObject->SetAlignedPointerInInternalField(1, pNewBinding);
+      0, const_cast<wchar_t*>(kFXJSEHostObjectTag), fxv8::kPDFiumSentinelTag);
+  hObject->SetAlignedPointerInInternalField(1, pNewBinding,
+                                            fxv8::kFXJSEHostObjectDataTag);
 }
 
 void FXJSE_ClearObjectBinding(v8::Local<v8::Object> hObject) {
   DCHECK(!hObject.IsEmpty());
   DCHECK_EQ(hObject->InternalFieldCount(), 2);
-  hObject->SetAlignedPointerInInternalField(0, nullptr);
-  hObject->SetAlignedPointerInInternalField(1, nullptr);
+  hObject->SetAlignedPointerInInternalField(0, nullptr,
+                                            fxv8::kPDFiumSentinelTag);
+  hObject->SetAlignedPointerInInternalField(1, nullptr,
+                                            fxv8::kFXJSEHostObjectDataTag);
 }
 
 CFXJSE_HostObject* FXJSE_RetrieveObjectBinding(v8::Local<v8::Value> hValue) {
@@ -144,12 +147,14 @@ CFXJSE_HostObject* FXJSE_RetrieveObjectBinding(v8::Local<v8::Value> hValue) {
 
   v8::Local<v8::Object> hObject = hValue.As<v8::Object>();
   if (hObject->InternalFieldCount() != 2 ||
-      hObject->GetAlignedPointerFromInternalField(0) != kFXJSEHostObjectTag) {
+      hObject->GetAlignedPointerFromInternalField(
+          0, fxv8::kPDFiumSentinelTag) != kFXJSEHostObjectTag) {
     return nullptr;
   }
 
   return static_cast<CFXJSE_HostObject*>(
-      hObject->GetAlignedPointerFromInternalField(1));
+      hObject->GetAlignedPointerFromInternalField(
+          1, fxv8::kFXJSEHostObjectDataTag));
 }
 
 // static
@@ -161,11 +166,11 @@ std::unique_ptr<CFXJSE_Context> CFXJSE_Context::Create(
   CFXJSE_ScopeUtil_IsolateHandle scope(pIsolate);
 
   // Private constructor.
-  auto pContext = pdfium::WrapUnique(new CFXJSE_Context(pIsolate, pProxy));
+  auto context = pdfium::WrapUnique(new CFXJSE_Context(pIsolate, pProxy));
   v8::Local<v8::ObjectTemplate> hObjectTemplate;
   if (pGlobalClass) {
     CFXJSE_Class* pGlobalClassObj =
-        CFXJSE_Class::Create(pContext.get(), pGlobalClass, true);
+        CFXJSE_Class::Create(context.get(), pGlobalClass, true);
     hObjectTemplate =
         pGlobalClassObj->GetTemplate(pIsolate)->InstanceTemplate();
   } else {
@@ -183,8 +188,8 @@ std::unique_ptr<CFXJSE_Context> CFXJSE_Context::Create(
   v8::Local<v8::Context> hRootContext =
       CFXJSE_RuntimeData::Get(pIsolate)->GetRootContext(pIsolate);
   hNewContext->SetSecurityToken(hRootContext->GetSecurityToken());
-  pContext->context_.Reset(pIsolate, hNewContext);
-  return pContext;
+  context->context_.Reset(pIsolate, hNewContext);
+  return context;
 }
 
 CFXJSE_Context::CFXJSE_Context(v8::Isolate* pIsolate, CXFA_ThisProxy* pProxy)
@@ -237,12 +242,12 @@ CFXJSE_Context::ExecutionResult CFXJSE_Context::ExecuteScript(
       v8::Local<v8::Value> hValue;
       if (hScript->Run(hContext).ToLocal(&hValue)) {
         CHECK(!trycatch.HasCaught());
-        return ExecutionResult(
-            true, std::make_unique<CFXJSE_Value>(GetIsolate(), hValue));
+        return ExecutionResult(true,
+                               v8::Global<v8::Value>(GetIsolate(), hValue));
       }
     }
     return ExecutionResult(
-        false, std::make_unique<CFXJSE_Value>(
+        false, v8::Global<v8::Value>(
                    GetIsolate(), CreateReturnValue(GetIsolate(), &trycatch)));
   }
 
@@ -259,8 +264,7 @@ CFXJSE_Context::ExecutionResult CFXJSE_Context::ExecuteScript(
     v8::Local<v8::Value> hValue;
     if (hWrapperFn->Call(hContext, hNewThis, 1, rgArgs).ToLocal(&hValue)) {
       DCHECK(!trycatch.HasCaught());
-      return ExecutionResult(
-          true, std::make_unique<CFXJSE_Value>(GetIsolate(), hValue));
+      return ExecutionResult(true, v8::Global<v8::Value>(GetIsolate(), hValue));
     }
   }
 
@@ -279,15 +283,14 @@ CFXJSE_Context::ExecutionResult CFXJSE_Context::ExecuteScript(
 #endif  // NDEBUG
 
   return ExecutionResult(
-      false, std::make_unique<CFXJSE_Value>(
-                 GetIsolate(), CreateReturnValue(GetIsolate(), &trycatch)));
+      false, v8::Global<v8::Value>(GetIsolate(),
+                                   CreateReturnValue(GetIsolate(), &trycatch)));
 }
 
 CFXJSE_Context::ExecutionResult::ExecutionResult() = default;
 
-CFXJSE_Context::ExecutionResult::ExecutionResult(
-    bool sts,
-    std::unique_ptr<CFXJSE_Value> val)
+CFXJSE_Context::ExecutionResult::ExecutionResult(bool sts,
+                                                 v8::Global<v8::Value> val)
     : status(sts), value(std::move(val)) {}
 
 CFXJSE_Context::ExecutionResult::ExecutionResult(

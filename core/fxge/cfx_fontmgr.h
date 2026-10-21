@@ -10,80 +10,66 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#include <array>
 #include <map>
 #include <memory>
-#include <tuple>
 
-#include "core/fxcrt/bytestring.h"
-#include "core/fxcrt/fixed_size_data_vector.h"
 #include "core/fxcrt/observed_ptr.h"
 #include "core/fxcrt/retain_ptr.h"
 #include "core/fxcrt/span.h"
-#include "core/fxge/cfx_face.h"
 #include "core/fxge/freetype/fx_freetype.h"
 
+#if defined(PDF_USE_SKIA)
+#include "third_party/skia/include/core/SkRefCnt.h"  // nogncheck
+#endif
+
+class CFX_Face;
+class CFX_Font;
 class CFX_FontMapper;
+class CFX_GlyphCache;
+
+#if defined(PDF_USE_SKIA)
+class SkFontMgr;
+class SkTypeface;
+#endif
 
 class CFX_FontMgr {
  public:
-  class FontDesc final : public Retainable, public Observable {
-   public:
-    CONSTRUCT_VIA_MAKE_RETAIN;
+  enum class FontBackend { kFreeType, kFontations };  // Currently skia-only.
 
-    pdfium::span<const uint8_t> FontData() const { return font_data_; }
-    void SetFace(size_t index, CFX_Face* face);
-    CFX_Face* GetFace(size_t index) const;
-
-   private:
-    explicit FontDesc(FixedSizeDataVector<uint8_t> data);
-    ~FontDesc() override;
-
-    const FixedSizeDataVector<uint8_t> font_data_;
-    std::array<ObservedPtr<CFX_Face>, 16> ttc_faces_;
-  };
-
-  // `index` must be less than `CFX_FontMapper::kNumStandardFonts`.
-  static pdfium::span<const uint8_t> GetStandardFont(size_t index);
-  static pdfium::span<const uint8_t> GetGenericSansFont();
-  static pdfium::span<const uint8_t> GetGenericSerifFont();
-
-  CFX_FontMgr();
+  explicit CFX_FontMgr(FontBackend backend);
   ~CFX_FontMgr();
 
-  RetainPtr<FontDesc> GetCachedFontDesc(const ByteString& face_name,
-                                        int weight,
-                                        bool bItalic);
-  RetainPtr<FontDesc> AddCachedFontDesc(const ByteString& face_name,
-                                        int weight,
-                                        bool bItalic,
-                                        FixedSizeDataVector<uint8_t> data);
-
-  RetainPtr<FontDesc> GetCachedTTCFontDesc(size_t ttc_size, uint32_t checksum);
-  RetainPtr<FontDesc> AddCachedTTCFontDesc(size_t ttc_size,
-                                           uint32_t checksum,
-                                           FixedSizeDataVector<uint8_t> data);
-
-  RetainPtr<CFX_Face> NewFixedFace(RetainPtr<FontDesc> pDesc,
-                                   pdfium::span<const uint8_t> span,
-                                   size_t face_index);
+  RetainPtr<CFX_GlyphCache> GetGlyphCache(const CFX_Font* font);
 
   // Always present.
   CFX_FontMapper* GetBuiltinMapper() const { return builtin_mapper_.get(); }
 
   FXFT_LibraryRec* GetFTLibrary() const { return ft_library_.get(); }
+
+#if defined(PDF_USE_SKIA)
+  FontBackend GetFontBackend() const { return font_backend_; }
+#endif
   bool FTLibrarySupportsHinting() const { return ft_library_supports_hinting_; }
 
- private:
-  bool FreeTypeVersionSupportsHinting() const;
-  bool SetLcdFilterMode() const;
+#if defined(PDF_USE_SKIA)
+  sk_sp<SkTypeface> MakeSkTypeface(pdfium::span<const uint8_t> font_span);
+#endif
 
-  // Must come before |builtin_mapper_| and |face_map_|.
+ private:
+  // Must come before `builtin_mapper_`.
   ScopedFXFTLibraryRec const ft_library_;
+#if defined(PDF_USE_SKIA)
+  const FontBackend font_backend_;
+  sk_sp<SkFontMgr> skia_fontmgr_;
+  sk_sp<SkFontMgr> skia_fontmgr_fallback_;
+#endif
   std::unique_ptr<CFX_FontMapper> builtin_mapper_;
-  std::map<std::tuple<ByteString, int, bool>, ObservedPtr<FontDesc>> face_map_;
-  std::map<std::tuple<size_t, uint32_t>, ObservedPtr<FontDesc>> ttc_face_map_;
+  std::map<CFX_Face*, ObservedPtr<CFX_GlyphCache>> glyph_cache_map_;
   const bool ft_library_supports_hinting_;
 };
+
+#if defined(PDF_USE_SKIA) && defined(PDF_USE_SKIA_CUSTOM_FONT_MANAGER)
+extern sk_sp<SkFontMgr> pdfium_skia_custom_font_manager();
+#endif  // defined(PDF_USE_SKIA) && defined(PDF_USE_SKIA_CUSTOM_FONT_MANAGER)
 
 #endif  // CORE_FXGE_CFX_FONTMGR_H_

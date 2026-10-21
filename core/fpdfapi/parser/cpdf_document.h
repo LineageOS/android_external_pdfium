@@ -37,6 +37,7 @@ class CPDF_Document : public Observable,
     virtual bool ContainsExtensionForm() const = 0;
     virtual bool ContainsExtensionFullForm() const = 0;
     virtual bool ContainsExtensionForegroundForm() const = 0;
+    virtual void PagesInserted(int page_index, size_t num_pages) = 0;
   };
 
   class LinkListIface {
@@ -54,7 +55,7 @@ class CPDF_Document : public Observable,
     virtual RetainPtr<CPDF_StreamAcc> GetFontFileStreamAcc(
         RetainPtr<const CPDF_Stream> font_stream) = 0;
     virtual void MaybePurgeFontFileStreamAcc(
-        RetainPtr<CPDF_StreamAcc>&& pStreamAcc) = 0;
+        RetainPtr<CPDF_StreamAcc>&& stream_acc) = 0;
     virtual void MaybePurgeImage(uint32_t objnum) = 0;
 
     void SetDocument(CPDF_Document* doc) { doc_ = doc; }
@@ -119,7 +120,7 @@ class CPDF_Document : public Observable,
   // PageDataIface wrappers, try to avoid explicit getter calls.
   RetainPtr<CPDF_StreamAcc> GetFontFileStreamAcc(
       RetainPtr<const CPDF_Stream> font_stream);
-  void MaybePurgeFontFileStreamAcc(RetainPtr<CPDF_StreamAcc>&& pStreamAcc);
+  void MaybePurgeFontFileStreamAcc(RetainPtr<CPDF_StreamAcc>&& stream_acc);
   void MaybePurgeImage(uint32_t objnum);
 
   // Returns a valid pointer, unless it is called during destruction.
@@ -130,8 +131,8 @@ class CPDF_Document : public Observable,
 
   JBig2_DocumentContext* GetOrCreateCodecContext();
   LinkListIface* GetLinksContext() const { return links_context_.get(); }
-  void SetLinksContext(std::unique_ptr<LinkListIface> pContext) {
-    links_context_ = std::move(pContext);
+  void SetLinksContext(std::unique_ptr<LinkListIface> context) {
+    links_context_ = std::move(context);
   }
 
   // Behaves like NewIndirect<CPDF_Stream>(dict), but keeps track of the object
@@ -180,6 +181,18 @@ class CPDF_Document : public Observable,
     UnownedPtr<CPDF_Document::PageDataIface> const page_data_;
   };
 
+  struct PageTreeData {
+    explicit PageTreeData(RetainPtr<CPDF_Dictionary> dict);
+    PageTreeData(PageTreeData&& that) noexcept;
+    PageTreeData& operator=(PageTreeData&& that) noexcept;
+    ~PageTreeData();
+
+    // The dictionary being processed at this level.
+    RetainPtr<CPDF_Dictionary> pages_dict;
+    // Index of the child being processed within the dictionary's /Kids array.
+    size_t child_index = 0;
+  };
+
   // Retrieve page count information by getting count value from the tree nodes
   int RetrievePageCount();
 
@@ -205,11 +218,9 @@ class CPDF_Document : public Observable,
   RetainPtr<CPDF_Dictionary> root_dict_;
   RetainPtr<CPDF_Dictionary> info_dict_;
 
-  // Vector of pairs to know current position in the page tree. The index in the
-  // vector corresponds to the level being described. The pair contains a
-  // pointer to the dictionary being processed at the level, and an index of the
-  // of the child being processed within the dictionary's /Kids array.
-  std::vector<std::pair<RetainPtr<CPDF_Dictionary>, size_t>> tree_traversal_;
+  // Vector to keep track of the current position in the page tree. The index
+  // in the vector corresponds to the level being described.
+  std::vector<PageTreeData> tree_traversal_;
 
   // True if the CPDF_Parser succeeded without having to rebuild the cross
   // reference table.
