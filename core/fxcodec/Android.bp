@@ -28,7 +28,8 @@ cc_library_static {
     exclude_srcs: [
         // pdf_enable_xfa
         "progressive_decoder.cpp",
-        "jpeg/jpeg_progressive_decoder.cpp",
+        "progressive_decoder_context.cpp",
+        "jpeg/libjpeg_jpeg_context.cpp",
         // pdf_enable_xfa_bmp
         "bmp/*",
         // pdf_enable_xfa_gif
@@ -37,6 +38,13 @@ cc_library_static {
         "png/*",
         // pdf_enable_xfa_tiff
         "tiff/*",
+        // pdf_enable_brotli
+        "brotli/*",
+        // pdf_use_skia
+        "codec_memory_sk_stream.cpp",
+        // pdf_enable_rust_jpeg
+        "jpeg/skia_jpeg_context.cpp",
+        "jpeg/skia_scanline_decoder.cpp",
     ],
 
     srcs: [

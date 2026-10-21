@@ -65,6 +65,9 @@ cc_defaults {
         // Macro definitions to enable FPDF_EXPORT.
         "-DCOMPONENT_BUILD",
         "-DFPDF_IMPLEMENTATION",
+
+        // pdf_use_agg: Android renders with AGG, not Skia.
+        "-DPDF_USE_AGG",
     ],
 
     arch: {
