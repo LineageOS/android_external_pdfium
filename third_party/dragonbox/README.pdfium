@@ -1,8 +1,7 @@
 Name: dragonbox
 URL: https://github.com/jk-jeon/dragonbox
-Version: 1.1.3
-Revision: 6c7c925b571d54486b9ffae8d9d18a822801cbda
-Update Mechanism: Manual
+Version: N/A
+Revision: beeeef91cf6fef89a4d4ba5e95d47ca64ccb3a44
 License: Apache-with-LLVM-Exception, BSL-1.0
 License File: src/LICENSE-Apache2-LLVM, src/LICENSE-Boost
 Shipped: yes
@@ -10,7 +9,9 @@ Security Critical: yes
 CPEPrefix: unknown
 
 Description:
-A fast float-to-string conversion algorithm.
+Fast, header-only float-to-string conversion algorithm. Used by
+core/fpdfapi/edit/cpdf_contentstream_write_utils.cpp.
 
 Local Modifications:
-None
+Only src/include/dragonbox/dragonbox.h and the license files are imported; the
+rest of the upstream repository (tests, benchmarks, cmake files) is omitted.
