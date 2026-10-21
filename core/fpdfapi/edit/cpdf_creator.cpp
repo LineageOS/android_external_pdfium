@@ -14,7 +14,10 @@
 #include <set>
 #include <utility>
 
+#ifndef PDF_DISABLE_FONT_SUBSETTING
 #include "core/fpdfapi/edit/cpdf_fontsubsetter.h"
+#endif
+
 #include "core/fpdfapi/parser/cpdf_array.h"
 #include "core/fpdfapi/parser/cpdf_crypto_handler.h"
 #include "core/fpdfapi/parser/cpdf_dictionary.h"
@@ -202,10 +205,13 @@ bool CPDF_Creator::WriteOldObjs() {
 
 bool CPDF_Creator::WriteNewObjs() {
   std::map<uint32_t, RetainPtr<const CPDF_Object>> font_obj_overrides;
+#ifndef PDF_DISABLE_FONT_SUBSETTING
   if (subset_new_fonts_) {
     CPDF_FontSubsetter subsetter(document_);
     font_obj_overrides = subsetter.GenerateObjectOverrides(new_obj_num_array_);
   }
+#endif
+
   for (size_t i = cur_obj_num_; i < new_obj_num_array_.size(); ++i) {
     uint32_t objnum = new_obj_num_array_[i];
     RetainPtr<const CPDF_Object> obj = document_->GetIndirectObject(objnum);

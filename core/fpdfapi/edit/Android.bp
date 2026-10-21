@@ -22,6 +22,19 @@ cc_library_static {
         "libpdfium-skia_shared",
     ],
 
+    // Font subsetting is disabled on Android. cpdf_fontsubsetter.cpp is the only
+    // consumer of HarfBuzz (<hb-subset.h>) in pdfium, and the HarfBuzz modules in
+    // external/harfbuzz_ng have no sdk/apex variant, so they cannot be linked from
+    // pdfium, which ships in com.android.mediaprovider. The feature is opt-in via
+    // FPDF_SUBSET_NEW_FONTS, which becomes a no-op here.
+    cflags: [
+        "-DPDF_DISABLE_FONT_SUBSETTING",
+    ],
+
+    exclude_srcs: [
+        "cpdf_fontsubsetter.cpp",
+    ],
+
     srcs: [
         "*.cpp",
     ],
